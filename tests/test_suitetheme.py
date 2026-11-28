@@ -983,6 +983,37 @@ class NoOutlineTests(unittest.TestCase):
         self.assertFalse(hasattr(suitetheme, '_Ring'))
 
 
+class PopupTests(unittest.TestCase):
+    """A box's list of choices on a glass window is solid: the see-through colours of the window's
+    boxes came out black in the list, which Windows draws no glass under (Dropshift's video
+    editor, 2026-11-28: every dropdown a tall black box)."""
+
+    def test_a_box_on_glass_opens_a_solid_readable_list(self):
+        from PySide6.QtWidgets import QAbstractItemView, QComboBox
+        suitetheme.install(app) if suitetheme._wheels_filter is None else None
+        for dark in (False, True):
+            with mock.patch.object(suitetheme, 'glass_on', lambda: True), \
+                    mock.patch.object(suitetheme, 'is_dark', lambda: dark):
+                window = QWidget()
+                window.setPalette(suitetheme._glass_palette(window.palette()))
+                box = QComboBox(window)
+                box.addItems(['Off', 'Free', '16:9'])
+                window.show()
+                self.assertLess(box.palette().color(suitetheme.QPalette.Base).alpha(), 255)   # see-through on glass
+                box.showPopup()
+                app.processEvents()
+                popup = box.view().window()
+                self.assertTrue(popup.isVisible())
+                for widget in (popup, box.view()):
+                    palette = widget.palette()
+                    ground, words = palette.color(palette.ColorRole.Base), palette.color(palette.ColorRole.Text)
+                    self.assertEqual(ground.alpha(), 255)
+                    self.assertEqual(palette.color(palette.ColorRole.Window).alpha(), 255)
+                    self.assertGreater(abs(ground.lightness() - words.lightness()), 120)
+                box.hidePopup()
+                window.close()
+
+
 class PressTests(unittest.TestCase):
     def test_a_pressed_button_gives_and_keeps_its_words(self):
         window = QWidget()
