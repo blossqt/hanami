@@ -1000,6 +1000,13 @@ class PopupTests(unittest.TestCase):
                 box.addItems(['Off', 'Free', '16:9'])
                 window.show()
                 self.assertLess(box.palette().color(suitetheme.QPalette.Base).alpha(), 255)   # see-through on glass
+                popup = box.view().window()
+                # solid before it opens: Qt's slide-open is a picture of the list taken before it shows
+                for widget in (popup, box.view()):
+                    self.assertEqual(widget.palette().color(suitetheme.QPalette.Base).alpha(), 255)
+                box.setPalette(suitetheme._glass_palette(box.palette()))      # the box hands it its own again
+                self.assertEqual(popup.palette().color(suitetheme.QPalette.Base).alpha(), 255)
+                self.assertEqual(popup.grab().toImage().pixelColor(popup.width() // 2, 2).alpha(), 255)
                 box.showPopup()
                 app.processEvents()
                 popup = box.view().window()
