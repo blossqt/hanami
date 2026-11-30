@@ -346,6 +346,52 @@ class LensTests(unittest.TestCase):
                 mock.patch.object(suitetheme, 'glass_clear', return_value=100):
             self.assertLess(suitetheme._frost_tint(window), 10, 'a light, calm backdrop stays clear')
 
+    def test_a_pop_up_that_paints_its_own_words_keeps_one_tint(self):
+        """frost(own_words=True): the words change colour, not the glass (2026-11-30)."""
+        window = QWidget()
+        window.setProperty(suitetheme._OWN_WORDS, True)
+        tints = set()
+        for colour in ('#0c0c0e', '#ffffff', '#777777'):
+            backdrop = QPixmap(64, 64)
+            backdrop.fill(QColor(colour))
+            window._suite_tone = suitetheme._tone(backdrop, QRectF(0, 0, 64, 64))
+            with mock.patch.object(suitetheme, 'is_dark', return_value=False):
+                tints.add(suitetheme._frost_tint(window))
+        self.assertEqual(len(tints), 1, 'the same tint over dark, white and grey')
+
+    def test_words_take_the_colour_that_reads_over_what_is_behind(self):
+        black, white = [QColor('#0c0c0e')] * 36, [QColor('#f5f5f5')] * 36
+        lifted = QColor(66, 66, 67)              # Discord's black under light glass's own tint
+        for dark in (True, False):
+            for behind, light in ((black, True), (white, False), ([lifted] * 36, True)):
+                words = suitetheme._words_for(behind, dark)
+                self.assertEqual(words.light, light, (dark, behind[0].name()))
+                shades = [suitetheme._relative(spot) for spot in behind]
+                self.assertGreaterEqual(min(suitetheme._contrast(suitetheme._relative(words.text), s)
+                                            for s in shades), suitetheme.WORDS_READ)
+                self.assertGreaterEqual(min(suitetheme._contrast(suitetheme._relative(words.dim), s)
+                                            for s in shades), suitetheme.DIM_READ, 'the dim line reads too')
+                self.assertIsNone(words.halo)
+        split = suitetheme._words_for(black[:18] + white[:18], True)
+        self.assertIsNotNone(split.halo, 'half dark, half white: no one colour reads, so a halo')
+
+    def test_words_read_the_glass_under_their_own_line(self):
+        window = QWidget()
+        window.resize(200, 100)
+        window.setProperty(suitetheme._FROSTED, True)
+        window.setProperty(suitetheme._OWN_WORDS, True)
+        shot = QPixmap(200, 100)
+        shot.fill(QColor('#ffffff'))
+        painter = QPainter(shot)
+        painter.fillRect(0, 50, 200, 50, QColor('#101010'))      # a white page above, a dark program below
+        painter.end()
+        with mock.patch.object(suitetheme, 'glass_on', return_value=True), \
+                mock.patch.object(suitetheme, '_lens_for', return_value=shot):
+            top = suitetheme.words(window, QRectF(10, 10, 180, 20))
+            bottom = suitetheme.words(window, QRectF(10, 70, 180, 20))
+        self.assertFalse(top.light, 'dark words over the white page')
+        self.assertTrue(bottom.light, 'light words over the dark program')
+
     def test_a_shot_is_made_into_glass_the_same_on_either_thread(self):
         m = suitetheme._MARGIN
         shot = self.shot(200 + 2 * m, 120 + 2 * m)
