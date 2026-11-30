@@ -443,6 +443,27 @@ class LensTests(unittest.TestCase):
             self.assertEqual(clean.pixelColor(150, 90).name(), '#00ff00', 'none of the pop-up in it')
             self.assertEqual(clean.pixelColor(10, 100).name(), '#0000ff', 'what changed around it, as it is now')
 
+    def test_a_kept_clear_bars_glass_keeps_what_was_behind_it_whatever_changes_around(self):
+        from PySide6.QtGui import QImage
+        # Dockline's docked bar fills the screen's width at its bottom edge: a window changing above
+        # it made the glass heal its whole length from the row above, in streaks (0.5.47). Nothing
+        # goes behind it, so it keeps what it saw there.
+        want = QRect(0, 868, 1920, 212)                         # cut at the screen's bottom
+        before = QImage(want.size(), QImage.Format_RGB32)
+        before.fill(QColor('#203040'))                          # the wallpaper, before it came in
+        shot = QImage(before)
+        p = QPainter(shot)
+        p.fillRect(0, 0, 300, 160, QColor('#aa00aa'))           # a window above it changed
+        p.fillRect(0, 160, 1920, 52, QColor('#ff0000'))         # the bar, caught in the shot
+        p.end()
+        covered = QRect(0, 1028, 1920, 52).adjusted(-suitetheme._SHADOW, -suitetheme._SHADOW,
+                                                    suitetheme._SHADOW, suitetheme._SHADOW)
+        kept = suitetheme._clean(QImage(shot), want, want, covered=covered, before=before,
+                                 before_at=want.topLeft(), kept_clear=True)
+        for x in (20, 960, 1900):
+            self.assertEqual(kept.pixelColor(x, 190).name(), '#203040', x)
+        self.assertEqual(kept.pixelColor(20, 20).name(), '#aa00aa', 'above it, as it is now')
+
     def test_no_window_is_ever_left_out_of_captures(self):
         # With one left out (SetWindowDisplayAffinity), NVIDIA's desktop recording stops altogether.
         source = Path(suitetheme.__file__).read_text(encoding='utf-8')
