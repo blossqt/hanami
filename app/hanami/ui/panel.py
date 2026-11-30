@@ -71,36 +71,53 @@ def pointer() -> QPoint:
     return QCursor.pos()
 
 
-def at_edge(point: QPoint, edge: str) -> QRect | None:
-    """The screen whose edge the pointer is at (within NEAR of it), with no screen beyond - or
-    None."""
-    screen = QGuiApplication.screenAt(point)
-    if screen is None:
+def native(screen) -> QRect:
+    """A screen's area in Windows' own pixels. Qt keeps each screen's corner there and scales only
+    its size, so in Qt's coordinates a scaled screen leaves a gap beside the one it touches (H's
+    125% second monitor, left of the main one, ended 384 px short of it)."""
+    g, dpr = screen.geometry(), screen.devicePixelRatio()
+    return QRect(g.x(), g.y(), round(g.width() * dpr), round(g.height() * dpr))
+
+
+def outer(area: QRect, others: list[QRect], edge: str) -> bool:
+    """Whether nothing lies beyond that edge of a screen (area, in Windows' pixels): no other screen
+    (others) touches it anywhere along it."""
+    x = area.right() + 1 if edge == 'right' else area.left() - 1
+    strip = QRect(x, area.top(), 1, area.height())
+    return not any(other.intersects(strip) for other in others)
+
+
+def _home(edge: str):
+    """The screen the tab sits on (a QScreen): one whose edge on that side has no screen beyond -
+    the main screen if it is one."""
+    if edge not in EDGES:
         return None
-    g = screen.geometry()
-    if edge == 'right':
-        on, beyond = point.x() > g.right() - NEAR, QPoint(g.right() + 2, point.y())
-    elif edge == 'left':
-        on, beyond = point.x() < g.left() + NEAR, QPoint(g.left() - 2, point.y())
-    else:
+    screens = QGuiApplication.screens()
+    areas = {screen: native(screen) for screen in screens}
+    found = [s for s in screens if outer(areas[s], [a for o, a in areas.items() if o is not s], edge)]
+    if not found:
         return None
-    return g if on and QGuiApplication.screenAt(beyond) is None else None
+    primary = QGuiApplication.primaryScreen()
+    return primary if primary in found else found[0]
 
 
 def home_screen(edge: str) -> QRect | None:
-    """The screen the tab sits on: one whose edge on that side has no screen beyond - the main
-    screen if it is one."""
-    screens = QGuiApplication.screens()
-    primary = QGuiApplication.primaryScreen()
+    """Where the tab sits: _home's screen's area."""
+    screen = _home(edge)
+    return screen.geometry() if screen is not None else None
 
-    def outer(screen) -> bool:
-        g = screen.geometry()
-        x = g.right() + 2 if edge == 'right' else g.left() - 2
-        return QGuiApplication.screenAt(QPoint(x, g.center().y())) is None
-    found = [s for s in screens if outer(s)]
-    if not found:
+
+def at_edge(point: QPoint, edge: str) -> QRect | None:
+    """The tab's screen, if the pointer is on it within NEAR of its edge - or None. Only that
+    screen's edge counts: crossing from one monitor to another never brings the panel out (on H's
+    125% second monitor the edge it shares with the main one did, in Qt's gap between them, and the
+    panel came out there half laid out for the other monitor's scale)."""
+    screen = _home(edge)
+    if screen is None or QGuiApplication.screenAt(point) is not screen:
         return None
-    return (primary if primary in found else found[0]).geometry()
+    g = screen.geometry()
+    on = point.x() > g.right() - NEAR if edge == 'right' else point.x() < g.left() + NEAR
+    return g if on else None
 
 
 class _EdgeTab(QWidget):
@@ -1172,11 +1189,13 @@ class EdgePanel(QWidget):
         return round(tab - self.tab.height() / 2), round(tab + self.tab.height() / 2)
 
     def _places(self, screen: QRect) -> tuple[QPoint, QPoint]:
-        """Where it rests, and where it slides from - just beyond the edge."""
+        """Where it rests, and where it slides from: half over the edge, so its middle stays on its
+        own screen all the way. Slid from wholly beyond the edge, Windows had no screen to scale it
+        for until it arrived, and on a scaled monitor it came out laid out for another."""
         top = self._top(screen, self._height(screen))
         if self.edge == 'left':
-            return QPoint(screen.left() + MARGIN, top), QPoint(screen.left() - WIDTH - 2, top)
-        return QPoint(screen.right() - WIDTH - MARGIN + 1, top), QPoint(screen.right() + 2, top)
+            return QPoint(screen.left() + MARGIN, top), QPoint(screen.left() + 1 - WIDTH // 2, top)
+        return QPoint(screen.right() - WIDTH - MARGIN + 1, top), QPoint(screen.right() - WIDTH // 2, top)
 
     def _drag_to(self, top: int) -> None:
         """Its handle dragged: up or down the edge, staying on the screen."""
@@ -1201,14 +1220,22 @@ class EdgePanel(QWidget):
         """The pointer has come to rest at the edge: its glass made now, on the glass's own thread,
         for where it will come out - so coming out, it doesn't first take the screen behind it and
         soften it. The tab, gone by then, is healed out of it."""
+        self._onto(screen)
         self.adjustSize()
         rest, _ = self._places(screen)
         hidden = self.tab.frameGeometry() if self.tab.isVisible() else None
         theme.prepare_glass(self, QRect(rest, self.size()), hidden)
 
+    def _onto(self, screen: QRect) -> None:
+        """Laid out for that screen's scale before it is sized and shown there."""
+        target = QGuiApplication.screenAt(screen.center())
+        if target is not None and self.screen() is not target and hasattr(self, 'setScreen'):
+            self.setScreen(target)
+
     def slide_out(self, screen: QRect) -> None:
         self.showing.emit()
         self.tab.hide()
+        self._onto(screen)
         self.adjustSize()
         rest, start = self._places(screen)
         self._left_at = None
