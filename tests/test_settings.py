@@ -1106,9 +1106,27 @@ class PanelTests(_Controlled):
         self.panel.set_edge('left')
         self.rest_at(s.right(), s.center().y(), 0.5)
         self.assertFalse(self.panel.isVisible(), 'only the edge chosen')
-        self.rest_at(s.left(), s.center().y(), 0.5)
+        left = self.panel_module.home_screen('left')       # the main screen's, unless a monitor is beyond it
+        self.rest_at(left.left(), left.top() + left.height() // 2, 0.5)
         self.assertTrue(self.panel.isVisible())
-        self.assertEqual(self.panel.frameGeometry().left(), s.left() + self.panel_module.MARGIN)
+        self.assertEqual(self.panel.frameGeometry().left(), left.left() + self.panel_module.MARGIN)
+
+    def test_only_an_edge_with_no_monitor_beyond_counts(self):
+        from PySide6.QtCore import QRect
+        outer = self.panel_module.outer
+        main = QRect(0, 0, 1920, 1080)                  # H's monitors, in Windows' pixels
+        second = QRect(-1920, 719, 1920, 1200)          # at 125%, left of the main one and lower
+        self.assertTrue(outer(main, [second], 'right'))
+        self.assertFalse(outer(main, [second], 'left'), 'the second monitor is beyond it')
+        self.assertFalse(outer(second, [main], 'right'), 'the main one is beyond it, though only along its top')
+        self.assertTrue(outer(second, [main], 'left'))
+        from PySide6.QtGui import QGuiApplication
+        for screen in QGuiApplication.screens():        # this PC's: the edges monitors share never count
+            g = screen.geometry()
+            for edge, x in (('right', g.right()), ('left', g.left())):
+                if screen.geometry() != self.panel_module.home_screen(edge):
+                    self.assertIsNone(self.panel_module.at_edge(self.QPoint(x, g.center().y()), edge),
+                                      f'{screen.name()} {edge}')
 
     def test_choosing_in_it(self):
         s = self.screen
@@ -1551,7 +1569,8 @@ class PanelTests(_Controlled):
         from unittest import mock
         from PySide6.QtGui import QColor, QGuiApplication, QPixmap
         screen = QGuiApplication.primaryScreen()
-        rest, _ = self.panel._places(self.screen)
+        rest, start = self.panel._places(self.screen)
+        self.assertEqual(start, rest, 'it fades in where it rests: slid in, Windows drew it washed out a moment')
         taken, later = [], []
 
         def grab(win_id, x=0, y=0, w=-1, h=-1):
@@ -1574,8 +1593,8 @@ class PanelTests(_Controlled):
             while time.monotonic() < deadline:
                 qt.processEvents()
                 time.sleep(0.01)
-            self.assertEqual(taken, [(rest, 0.0)], 'taken once, unseen, at its resting place')
-            self.assertEqual(later, [], 'sliding into place does not re-capture the moving panel')
+            self.assertEqual([at for at, _ in taken], [rest], 'taken once, at its resting place, before it shows')
+            self.assertEqual(later, [], 'growing out of its edge does not re-capture it')
             self.assertEqual(self.panel.pos(), rest)
             self.panel.hide()
 

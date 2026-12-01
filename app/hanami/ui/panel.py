@@ -1,5 +1,5 @@
 """The edge panel: rest the pointer on the little tab at the screen's edge (or click it), and a pane
-of glass slides out there over a photo of blossom. It has three pages, turned with the scroll wheel
+of glass fades in there over a photo of blossom. It has three pages, turned with the scroll wheel
 (or the dots along its bottom, showing which is in sight): the suite's apps, what is pinned to it
 in Settings (programs, files, folders, websites), and how busy the PC is (stats.py) - sampled once a
 second only while that page is in sight. Under them, on every page, a sliders button that drops
@@ -17,18 +17,20 @@ will do. Only an edge with no screen beyond it counts - passing through to anoth
 never brings the panel out - and the pointer has to stay a moment (DWELL), with no button held,
 and not over a game or anything else full screen (quiet, as Hanami says). While one of those is
 in front, the panel doesn't watch the pointer at all: it only looks, now and then (QUIET_EVERY),
-for it to go. It slides away once the pointer has left it for a moment (LEAVE), and after a
+for it to go. It fades away once the pointer has left it for a moment (LEAVE), and after a
 choice in it.
 """
 
 from __future__ import annotations
 
+import math
 import time
 from pathlib import Path
 
 from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer,
                             QVariantAnimation, Signal)
-from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap,
+                           QRegion)
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QToolTip, QVBoxLayout, QWidget
 
 from .. import win32
@@ -54,6 +56,20 @@ FOLD_MS = theme.STEADY           # the volume and brightness sliders dropping do
 FOLD_WAIT = 60                   # ms between looks for a slide's end, to lay the sliders out after it
 LEVELS = 'sliders'           # the suite's icon of two sliders, for the volume and brightness
 WHEEL_STEP = 2          # % a slider moves for each notch of the scroll wheel over it
+MORPH_IN, MORPH_OUT = 420, 220   # ms: growing out of its edge, shrinking back into it
+MORPH_LEAD = 1.35       # its width grows this much faster than its height
+MORPH_SLIVER = 8.0      # px: how wide it starts, at its edge
+
+
+def SPRING(t: float) -> float:  # noqa: N802 - an easing, used as a constant
+    """A spring settling, with a little overshoot (as Apple's Dynamic Island): 0 at 0, 1 at 1."""
+    if t <= 0:
+        return 0.0
+    if t >= 1:
+        return 1.0
+    return 1 - math.exp(-6.5 * t) * math.cos(9.0 * t) * (1 - t) ** 0.25
+
+
 MARGIN = 10           # between the panel and the screen's edge
 NEAR = 24               # px in from the screen's edge that count as at it
 DWELL = 0.15            # s the pointer rests at the edge before the panel comes out
@@ -71,36 +87,53 @@ def pointer() -> QPoint:
     return QCursor.pos()
 
 
-def at_edge(point: QPoint, edge: str) -> QRect | None:
-    """The screen whose edge the pointer is at (within NEAR of it), with no screen beyond - or
-    None."""
-    screen = QGuiApplication.screenAt(point)
-    if screen is None:
+def native(screen) -> QRect:
+    """A screen's area in Windows' own pixels. Qt keeps each screen's corner there and scales only
+    its size, so in Qt's coordinates a scaled screen leaves a gap beside the one it touches (H's
+    125% second monitor, left of the main one, ended 384 px short of it)."""
+    g, dpr = screen.geometry(), screen.devicePixelRatio()
+    return QRect(g.x(), g.y(), round(g.width() * dpr), round(g.height() * dpr))
+
+
+def outer(area: QRect, others: list[QRect], edge: str) -> bool:
+    """Whether nothing lies beyond that edge of a screen (area, in Windows' pixels): no other screen
+    (others) touches it anywhere along it."""
+    x = area.right() + 1 if edge == 'right' else area.left() - 1
+    strip = QRect(x, area.top(), 1, area.height())
+    return not any(other.intersects(strip) for other in others)
+
+
+def _home(edge: str):
+    """The screen the tab sits on (a QScreen): one whose edge on that side has no screen beyond -
+    the main screen if it is one."""
+    if edge not in EDGES:
         return None
-    g = screen.geometry()
-    if edge == 'right':
-        on, beyond = point.x() > g.right() - NEAR, QPoint(g.right() + 2, point.y())
-    elif edge == 'left':
-        on, beyond = point.x() < g.left() + NEAR, QPoint(g.left() - 2, point.y())
-    else:
+    screens = QGuiApplication.screens()
+    areas = {screen: native(screen) for screen in screens}
+    found = [s for s in screens if outer(areas[s], [a for o, a in areas.items() if o is not s], edge)]
+    if not found:
         return None
-    return g if on and QGuiApplication.screenAt(beyond) is None else None
+    primary = QGuiApplication.primaryScreen()
+    return primary if primary in found else found[0]
 
 
 def home_screen(edge: str) -> QRect | None:
-    """The screen the tab sits on: one whose edge on that side has no screen beyond - the main
-    screen if it is one."""
-    screens = QGuiApplication.screens()
-    primary = QGuiApplication.primaryScreen()
+    """Where the tab sits: _home's screen's area."""
+    screen = _home(edge)
+    return screen.geometry() if screen is not None else None
 
-    def outer(screen) -> bool:
-        g = screen.geometry()
-        x = g.right() + 2 if edge == 'right' else g.left() - 2
-        return QGuiApplication.screenAt(QPoint(x, g.center().y())) is None
-    found = [s for s in screens if outer(s)]
-    if not found:
+
+def at_edge(point: QPoint, edge: str) -> QRect | None:
+    """The tab's screen, if the pointer is on it within NEAR of its edge - or None. Only that
+    screen's edge counts: crossing from one monitor to another never brings the panel out (on H's
+    125% second monitor the edge it shares with the main one did, in Qt's gap between them, and the
+    panel came out there half laid out for the other monitor's scale)."""
+    screen = _home(edge)
+    if screen is None or QGuiApplication.screenAt(point) is not screen:
         return None
-    return (primary if primary in found else found[0]).geometry()
+    g = screen.geometry()
+    on = point.x() > g.right() - NEAR if edge == 'right' else point.x() < g.left() + NEAR
+    return g if on else None
 
 
 class _EdgeTab(QWidget):
@@ -700,7 +733,8 @@ class EdgePanel(QWidget):
         self._photo_key = None
         self._resting_since: float | None = None
         self._left_at: float | None = None
-        self._sliding: QPropertyAnimation | None = None
+        self._sliding: QVariantAnimation | None = None
+        self._morph: float | None = None            # growing out of its edge: how far (_run_morph)
         self._leaving = False
         self.stats_source = None        # what samples the PC's stats (stats.Sampler.take), once a second
         self._wheel, self._wheel_at = 0, 0.0
@@ -1027,7 +1061,20 @@ class EdgePanel(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._plain_frame()
         QTimer.singleShot(0, self._watch_stats)
+
+    def _plain_frame(self) -> None:
+        """No outline or rounding of Windows' own round the window: it paints its own rounded
+        shape, which grows out of its edge (_run_morph), and Windows' outline of the whole window
+        showed before it had grown. (The suite's glass asks Windows for rounding as it shows.)"""
+        try:
+            import ctypes
+            hwnd, set_attribute = int(self.winId()), ctypes.windll.dwmapi.DwmSetWindowAttribute
+            for attribute, value in ((33, 1), (34, 0xFFFFFFFE)):    # corners: don't round; border: none
+                set_attribute(hwnd, attribute, ctypes.byref(ctypes.c_uint(value)), 4)
+        except (AttributeError, OSError):
+            pass
 
     def hideEvent(self, event):
         self._stats.stop()
@@ -1172,11 +1219,13 @@ class EdgePanel(QWidget):
         return round(tab - self.tab.height() / 2), round(tab + self.tab.height() / 2)
 
     def _places(self, screen: QRect) -> tuple[QPoint, QPoint]:
-        """Where it rests, and where it slides from - just beyond the edge."""
+        """Where it rests, and where it comes from and goes to: the same place - it grows out of its
+        edge there (_morph) rather than move. Moved in, Windows drew it washed out for about a second
+        after it stopped (H saw it over every window; screen grabs never caught it), and moved in
+        from beyond the edge, on a scaled monitor it came out laid out for another."""
         top = self._top(screen, self._height(screen))
-        if self.edge == 'left':
-            return QPoint(screen.left() + MARGIN, top), QPoint(screen.left() - WIDTH - 2, top)
-        return QPoint(screen.right() - WIDTH - MARGIN + 1, top), QPoint(screen.right() + 2, top)
+        x = screen.left() + MARGIN if self.edge == 'left' else screen.right() - WIDTH - MARGIN + 1
+        return QPoint(x, top), QPoint(x, top)
 
     def _drag_to(self, top: int) -> None:
         """Its handle dragged: up or down the edge, staying on the screen."""
@@ -1201,26 +1250,36 @@ class EdgePanel(QWidget):
         """The pointer has come to rest at the edge: its glass made now, on the glass's own thread,
         for where it will come out - so coming out, it doesn't first take the screen behind it and
         soften it. The tab, gone by then, is healed out of it."""
+        self._onto(screen)
         self.adjustSize()
         rest, _ = self._places(screen)
         hidden = self.tab.frameGeometry() if self.tab.isVisible() else None
         theme.prepare_glass(self, QRect(rest, self.size()), hidden)
 
+    def _onto(self, screen: QRect) -> None:
+        """Laid out for that screen's scale before it is sized and shown there."""
+        target = QGuiApplication.screenAt(screen.center())
+        if target is not None and self.screen() is not target and hasattr(self, 'setScreen'):
+            self.setScreen(target)
+
     def slide_out(self, screen: QRect) -> None:
         self.showing.emit()
         self.tab.hide()
+        self._onto(screen)
         self.adjustSize()
         rest, start = self._places(screen)
         self._left_at = None
         self._leaving = False
         if not theme.motion_on():
+            self._set_morph(None)
             self.move(rest)
             self.show()
             return
-        self.move(rest)                             # unseen at its place first, so its glass takes what is behind it
-        self.setWindowOpacity(0.0)
+        self.move(rest)                             # at its place first, so its glass takes what is behind it
+        self._morph_mid = self._middle(screen, self.tab.height()) - rest.y()     # level with the tab
+        self._set_morph(0.0)                        # a sliver at its edge, until it grows
         self.show()
-        self._slide(start, rest, 180, QEasingCurve.OutCubic)
+        self._run_morph(1.0, MORPH_IN)
 
     def slide_away(self) -> None:
         if not self.isVisible() or self._leaving:
@@ -1235,43 +1294,75 @@ class EdgePanel(QWidget):
             self._fold_to(False, animate=False)         # folded again for next time
             self._show_tab()
             return
-        _, away = self._places(screen.geometry())
-        self._slide(self.pos(), QPoint(away.x(), self.y()), 160, QEasingCurve.InCubic, then=self._gone)
+        self._run_morph(0.0, MORPH_OUT, then=self._gone)
 
     def _gone(self) -> None:
+        self._set_morph(0.0)
+        self.repaint()                  # Windows shows a window's last frame as it shows again: a sliver, not the panel
         self.hide()
-        self.setWindowOpacity(1.0)
         self._leaving = False
         self._fold_to(False, animate=False)             # folded again for next time
         self._show_tab()
 
-    def _glided(self) -> None:
-        """A slide is over (or stopped part way): painted whole once more, its glass now cut for
-        where it is - it was not repainted as it moved."""
+    # ------------------------------------------------------------------ growing out of the edge
+
+    def _run_morph(self, to: float, ms: int, then=None) -> None:
+        """Grow out of its edge (to 1) or shrink back into it (to 0), as Apple's Dynamic Island
+        does: on a spring, its width a little ahead of its height. The window stays put; only the
+        shape painted in it (and the part of it Windows shows: its mask) changes, repainted each
+        frame - so its glass, cut for where it rests, never moves under it."""
+        theme.stop_animation(self._sliding)
+        self._suite_gliding = True
+        from_ = self._morph if self._morph is not None else 0.0
+        morph = QVariantAnimation(self)
+        morph.setDuration(round(ms * abs(to - from_)) or 1)
+        morph.setStartValue(from_)
+        morph.setEndValue(float(to))
+        morph.setEasingCurve(QEasingCurve.Linear)       # the spring is in _shape
+        morph.valueChanged.connect(lambda value: self._set_morph(float(value)))
+        morph.stateChanged.connect(lambda state, _=None: state == morph.State.Stopped and self._morphed())
+        if then is not None:
+            morph.finished.connect(then)
+        else:
+            morph.finished.connect(lambda: self._set_morph(None))
+        self._sliding = morph
+        theme.animate(morph)
+
+    def _morphed(self) -> None:
         self._suite_gliding = False
         self.update()
 
-    def _slide(self, start: QPoint, end: QPoint, ms: int, curve, then=None) -> None:
-        theme.stop_animation(self._sliding)
-        self._suite_gliding = True
-        self.move(start)
-        slide = QPropertyAnimation(self, b'pos', self)
-        slide.setDuration(ms)
-        slide.setStartValue(start)
-        slide.setEndValue(end)
-        slide.setEasingCurve(curve)
-        coming = then is None
-        from_opacity = self.windowOpacity()
-        slide.valueChanged.connect(lambda _: self.setWindowOpacity(
-            min(1.0, slide.currentTime() / (ms * 0.6)) if coming
-            else from_opacity * max(0.0, 1 - slide.currentTime() / ms)))
-        slide.stateChanged.connect(lambda state, _=None: state == slide.State.Stopped and self._glided())
-        if then is not None:
-            slide.finished.connect(then)
+    def _set_morph(self, value: float | None) -> None:
+        """How far grown it is (0 a sliver at its edge, 1 whole), or None: whole, as it rests."""
+        self._morph = value
+        if value is None:
+            self.clearMask()
         else:
-            slide.finished.connect(lambda: self.setWindowOpacity(1.0))
-        self._sliding = slide
-        theme.animate(slide)
+            shape = self._shape(value)
+            path = QPainterPath()
+            path.addRoundedRect(shape.adjusted(-1, -1, 1, 1), self._radius(shape) + 1, self._radius(shape) + 1)
+            self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+        self.update()
+
+    def _shape(self, value: float) -> QRectF:
+        """Its shape that far grown, in its own coordinates: from a sliver at its edge, as tall as
+        the tab and level with it, to the whole of it."""
+        full = QRectF(self.rect())
+        width = SPRING(min(1.0, max(0.0, value) * MORPH_LEAD))
+        height = SPRING(max(0.0, value))
+        sliver = min(MORPH_SLIVER, full.width())
+        mid = max(0.0, min(full.height(), getattr(self, '_morph_mid', full.height() / 2)))
+        tall = min(full.height(), float(self.tab.height()))
+        w = sliver + (full.width() - sliver) * width
+        top = (mid - tall / 2) * (1 - height)
+        bottom = (mid + tall / 2) + (full.height() - (mid + tall / 2)) * height
+        top, bottom = max(0.0, top), min(full.height(), bottom)
+        x = 0.0 if self.edge == 'left' else full.width() - w
+        return QRectF(x, top, w, max(1.0, bottom - top))
+
+    @staticmethod
+    def _radius(shape: QRectF) -> float:
+        return min(float(theme.GLASS_RADIUS), shape.width() / 2, shape.height() / 2)
 
     # ------------------------------------------------------------------ drawing
 
@@ -1280,6 +1371,9 @@ class EdgePanel(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         rect = QRectF(self.rect())
         radius = theme.GLASS_RADIUS
+        if self._morph is not None:                 # growing out of its edge, or shrinking back
+            rect = self._shape(self._morph)
+            radius = self._radius(rect)
         theme.paint_glass(painter, rect, radius)
         photo = self._cropped_photo()
         if photo is not None:
