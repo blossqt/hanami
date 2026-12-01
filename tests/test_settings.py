@@ -1593,8 +1593,8 @@ class PanelTests(_Controlled):
             while time.monotonic() < deadline:
                 qt.processEvents()
                 time.sleep(0.01)
-            self.assertEqual(taken, [(rest, 0.0)], 'taken once, unseen, at its resting place')
-            self.assertEqual(later, [], 'sliding into place does not re-capture the moving panel')
+            self.assertEqual([at for at, _ in taken], [rest], 'taken once, at its resting place, before it shows')
+            self.assertEqual(later, [], 'growing out of its edge does not re-capture it')
             self.assertEqual(self.panel.pos(), rest)
             self.panel.hide()
 
