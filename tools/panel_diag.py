@@ -40,8 +40,8 @@ def frame(tag, t0, k):
     shot.save(str(out / f'{tag}_{k:02d}.png'))
     img = shot.toImage()
     d = shot.devicePixelRatio()
-    cx = round((g.x() + 8 - area.x()) * d)
-    vals = [img.pixelColor(cx + i, round((g.y() + 8 - area.y()) * d) + j) for i in range(0, 6) for j in range(0, 40, 4)]
+    cx = round((g.x() + 3 - area.x()) * d)
+    vals = [img.pixelColor(cx + i, round((g.y() + 40 - area.y()) * d) + j) for i in range(0, 6) for j in range(0, 60, 4)]
     glass = [round(sum(c.red() for c in vals) / len(vals)), round(sum(c.green() for c in vals) / len(vals)), round(sum(c.blue() for c in vals) / len(vals))]
     rec = dict(glass=glass, around=getattr(p, '_suite_around', None) is not None, tag=tag, k=k, t=round(time.monotonic() - t0, 3), geo=g.getRect(), opacity=p.windowOpacity(),
                screen=scr.name(), wscreen=p.screen().name(), dpr=p.devicePixelRatioF(),
