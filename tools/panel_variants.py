@@ -25,10 +25,10 @@ apply_glass, motion = st._apply_glass, panel.theme.motion_on
 def variant(n):
     st._apply_glass = apply_glass
     panel.theme.motion_on = motion
-    p.__dict__.pop('setWindowOpacity', None)
-    if n == 2:                                   # slides in, no fade
-        p.setWindowOpacity = lambda value: type(p).setWindowOpacity(p, 1.0)
-    elif n == 3:                                 # no slide or fade: just appears
+    p.__dict__.pop('_places', None)
+    if n in (1, 3):                              # fades in where it rests, no slide
+        p._places = lambda screen: (type(p)._places(p, screen)[0],) * 2
+    elif n == 2:                                 # no slide or fade: just appears
         panel.theme.motion_on = lambda: False
 
 
