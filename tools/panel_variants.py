@@ -25,11 +25,10 @@ apply_glass, motion = st._apply_glass, panel.theme.motion_on
 def variant(n):
     st._apply_glass = apply_glass
     panel.theme.motion_on = motion
-    if n == 2:                                   # no Windows (DWM) glass settings on the panel
-        st._apply_glass = lambda w: None if w is p else apply_glass(w)
-    elif n == 3:                                 # Windows' own show/hide animation off
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(int(p.winId()), 3, ctypes.byref(ctypes.c_int(1)), 4)
-    elif n == 4:                                 # no slide or fade: just appears
+    p.__dict__.pop('setWindowOpacity', None)
+    elif n == 2:                                 # slides in, no fade
+        p.setWindowOpacity = lambda value: type(p).setWindowOpacity(p, 1.0)
+    elif n == 3:                                 # no slide or fade: just appears
         panel.theme.motion_on = lambda: False
 
 
@@ -43,7 +42,7 @@ back.setGeometry(QRect(home.right() - 520, home.top() + 60, 520, home.height() -
 
 
 def run(n=1):
-    if n > 4:
+    if n > 3:
         back.close()
         p.set_edge('')
         QTimer.singleShot(500, app.quit)
