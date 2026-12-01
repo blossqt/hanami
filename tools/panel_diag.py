@@ -26,8 +26,8 @@ icon = icons.render_app_icon(48)
 p.show_apps([('Keytap', icon, True), ('Grabbit', icon, False), ('Dropshift', icon, True)])
 backs = []
 runs = []
-for edge in ('right', 'left'):
-    for how in ('click', 'dwell'):
+for edge in ('right',):
+    for how in ('click', 'dwell', 'dwell2', 'click2'):
         runs.append((edge, how))
 
 
@@ -38,7 +38,12 @@ def frame(tag, t0, k):
     area = g.adjusted(-20, -20, 20, 20).intersected(a)
     shot = scr.grabWindow(0, area.x() - a.x(), area.y() - a.y(), area.width(), area.height())
     shot.save(str(out / f'{tag}_{k:02d}.png'))
-    rec = dict(tag=tag, k=k, t=round(time.monotonic() - t0, 3), geo=g.getRect(), opacity=p.windowOpacity(),
+    img = shot.toImage()
+    d = shot.devicePixelRatio()
+    cx = round((g.x() + 8 - area.x()) * d)
+    vals = [img.pixelColor(cx + i, round((g.y() + 8 - area.y()) * d) + j) for i in range(0, 6) for j in range(0, 40, 4)]
+    glass = [round(sum(c.red() for c in vals) / len(vals)), round(sum(c.green() for c in vals) / len(vals)), round(sum(c.blue() for c in vals) / len(vals))]
+    rec = dict(glass=glass, around=getattr(p, '_suite_around', None) is not None, tag=tag, k=k, t=round(time.monotonic() - t0, 3), geo=g.getRect(), opacity=p.windowOpacity(),
                screen=scr.name(), wscreen=p.screen().name(), dpr=p.devicePixelRatioF(),
                tone=getattr(p, '_suite_tone', None), tint=st._frost_tint(p),
                shot=getattr(p, '_suite_shot', None) is not None, gliding=getattr(p, '_suite_gliding', False),
@@ -59,7 +64,7 @@ def run(i=0):
     if home is None:
         QTimer.singleShot(10, lambda: run(i + 1))
         return
-    back = QWidget(None, Qt.FramelessWindowHint | Qt.Tool)
+    back = QWidget(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
     back.setStyleSheet('background: white')
     x = home.right() - 420 if edge == 'right' else home.left()
     back.setGeometry(QRect(x, home.top() + 60, 420, home.height() - 120))
@@ -68,13 +73,13 @@ def run(i=0):
 
     def go():
         t0 = time.monotonic()
-        if how == 'dwell':
+        if how.startswith('dwell'):
             p._prepare(home)
             QTimer.singleShot(150, lambda: p.slide_out(home))
         else:
             p.slide_out(home)
         for k, ms in enumerate([0, 40, 80, 120, 160, 200, 260, 320, 400, 500, 650, 800, 1000, 1300, 1700, 2200]):
-            QTimer.singleShot(ms + (150 if how == 'dwell' else 0), lambda k=k: frame(tag, t0, k))
+            QTimer.singleShot(ms + (150 if how.startswith('dwell') else 0), lambda k=k: frame(tag, t0, k))
 
         def done():
             p.slide_away()
