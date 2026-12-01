@@ -1213,5 +1213,42 @@ class PlaceTests(unittest.TestCase):
         self.assertIsNone(suitetheme._place_name(QWidget()))      # tests never write the person's registry
 
 
+class RestTests(unittest.TestCase):
+    """An app none of whose windows are in use, and whose windows stay as they are, gives its unused
+    memory back after _REST_AFTER, and again only every _REST_AGAIN; any use starts the wait over."""
+
+    class App:
+        def __init__(self):
+            self.active, self.shown = None, []
+
+        def activeWindow(self):
+            return self.active
+
+        def activePopupWidget(self):
+            return None
+
+        def topLevelWidgets(self):
+            return self.shown
+
+    def test_gives_back_after_rest_only(self):
+        from unittest import mock
+        from hanami.ui import suitetheme as theme
+        app = self.App()
+        theme._rest_state.update(seen=None, since=0.0, trimmed=0.0)
+        with mock.patch.object(theme, 'give_back_memory') as give:
+            self.assertFalse(theme._rest_tick(app, 100.0))            # first look: the wait starts
+            self.assertFalse(theme._rest_tick(app, 120.0))
+            self.assertTrue(theme._rest_tick(app, 131.0))
+            self.assertFalse(theme._rest_tick(app, 200.0))            # given back already
+            self.assertTrue(theme._rest_tick(app, 131.0 + theme._REST_AGAIN))
+            app.active = object()                                     # a window in use: nothing
+            self.assertFalse(theme._rest_tick(app, 2000.0))
+            self.assertFalse(theme._rest_tick(app, 2100.0))
+            app.active = None
+            self.assertFalse(theme._rest_tick(app, 2110.0))
+            self.assertTrue(theme._rest_tick(app, 2141.0))
+            self.assertEqual(give.call_count, 3)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
