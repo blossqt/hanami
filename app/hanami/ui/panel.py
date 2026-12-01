@@ -1061,7 +1061,20 @@ class EdgePanel(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._plain_frame()
         QTimer.singleShot(0, self._watch_stats)
+
+    def _plain_frame(self) -> None:
+        """No outline or rounding of Windows' own round the window: it paints its own rounded
+        shape, which grows out of its edge (_run_morph), and Windows' outline of the whole window
+        showed before it had grown. (The suite's glass asks Windows for rounding as it shows.)"""
+        try:
+            import ctypes
+            hwnd, set_attribute = int(self.winId()), ctypes.windll.dwmapi.DwmSetWindowAttribute
+            for attribute, value in ((33, 1), (34, 0xFFFFFFFE)):    # corners: don't round; border: none
+                set_attribute(hwnd, attribute, ctypes.byref(ctypes.c_uint(value)), 4)
+        except (AttributeError, OSError):
+            pass
 
     def hideEvent(self, event):
         self._stats.stop()
@@ -1258,6 +1271,7 @@ class EdgePanel(QWidget):
         self._left_at = None
         self._leaving = False
         if not theme.motion_on():
+            self._set_morph(None)
             self.move(rest)
             self.show()
             return
@@ -1283,8 +1297,9 @@ class EdgePanel(QWidget):
         self._run_morph(0.0, MORPH_OUT, then=self._gone)
 
     def _gone(self) -> None:
+        self._set_morph(0.0)
+        self.repaint()                  # Windows shows a window's last frame as it shows again: a sliver, not the panel
         self.hide()
-        self._set_morph(None)
         self._leaving = False
         self._fold_to(False, animate=False)             # folded again for next time
         self._show_tab()
