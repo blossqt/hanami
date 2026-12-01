@@ -1,5 +1,5 @@
 """The edge panel: rest the pointer on the little tab at the screen's edge (or click it), and a pane
-of glass slides out there over a photo of blossom. It has three pages, turned with the scroll wheel
+of glass fades in there over a photo of blossom. It has three pages, turned with the scroll wheel
 (or the dots along its bottom, showing which is in sight): the suite's apps, what is pinned to it
 in Settings (programs, files, folders, websites), and how busy the PC is (stats.py) - sampled once a
 second only while that page is in sight. Under them, on every page, a sliders button that drops
@@ -17,7 +17,7 @@ will do. Only an edge with no screen beyond it counts - passing through to anoth
 never brings the panel out - and the pointer has to stay a moment (DWELL), with no button held,
 and not over a game or anything else full screen (quiet, as Hanami says). While one of those is
 in front, the panel doesn't watch the pointer at all: it only looks, now and then (QUIET_EVERY),
-for it to go. It slides away once the pointer has left it for a moment (LEAVE), and after a
+for it to go. It fades away once the pointer has left it for a moment (LEAVE), and after a
 choice in it.
 """
 
@@ -1189,13 +1189,13 @@ class EdgePanel(QWidget):
         return round(tab - self.tab.height() / 2), round(tab + self.tab.height() / 2)
 
     def _places(self, screen: QRect) -> tuple[QPoint, QPoint]:
-        """Where it rests, and where it slides from: half over the edge, so its middle stays on its
-        own screen all the way. Slid from wholly beyond the edge, Windows had no screen to scale it
-        for until it arrived, and on a scaled monitor it came out laid out for another."""
+        """Where it rests, and where it comes from and goes to: the same place - it fades in and
+        out there. Slid in, Windows drew it washed out for about a second after it stopped (H saw
+        it over every window; screen grabs never caught it), and slid from beyond the edge, on a
+        scaled monitor it came out laid out for another."""
         top = self._top(screen, self._height(screen))
-        if self.edge == 'left':
-            return QPoint(screen.left() + MARGIN, top), QPoint(screen.left() + 1 - WIDTH // 2, top)
-        return QPoint(screen.right() - WIDTH - MARGIN + 1, top), QPoint(screen.right() - WIDTH // 2, top)
+        x = screen.left() + MARGIN if self.edge == 'left' else screen.right() - WIDTH - MARGIN + 1
+        return QPoint(x, top), QPoint(x, top)
 
     def _drag_to(self, top: int) -> None:
         """Its handle dragged: up or down the edge, staying on the screen."""
@@ -1247,7 +1247,7 @@ class EdgePanel(QWidget):
         self.move(rest)                             # unseen at its place first, so its glass takes what is behind it
         self.setWindowOpacity(0.0)
         self.show()
-        self._slide(start, rest, 180, QEasingCurve.OutCubic)
+        self._slide(start, rest, 200, QEasingCurve.OutCubic)
 
     def slide_away(self) -> None:
         if not self.isVisible() or self._leaving:
@@ -1290,7 +1290,7 @@ class EdgePanel(QWidget):
         coming = then is None
         from_opacity = self.windowOpacity()
         slide.valueChanged.connect(lambda _: self.setWindowOpacity(
-            min(1.0, slide.currentTime() / (ms * 0.6)) if coming
+            min(1.0, slide.currentTime() / ms) if coming
             else from_opacity * max(0.0, 1 - slide.currentTime() / ms)))
         slide.stateChanged.connect(lambda state, _=None: state == slide.State.Stopped and self._glided())
         if then is not None:

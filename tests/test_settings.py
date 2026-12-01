@@ -1569,7 +1569,8 @@ class PanelTests(_Controlled):
         from unittest import mock
         from PySide6.QtGui import QColor, QGuiApplication, QPixmap
         screen = QGuiApplication.primaryScreen()
-        rest, _ = self.panel._places(self.screen)
+        rest, start = self.panel._places(self.screen)
+        self.assertEqual(start, rest, 'it fades in where it rests: slid in, Windows drew it washed out a moment')
         taken, later = [], []
 
         def grab(win_id, x=0, y=0, w=-1, h=-1):
