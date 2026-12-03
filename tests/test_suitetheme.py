@@ -186,6 +186,7 @@ class ChoicesTests(unittest.TestCase):
         hints = Hints()
         fake = mock.Mock()
         fake.styleHints.return_value = hints
+        fake.allWidgets.return_value = []
         with mock.patch.object(suitetheme.QGuiApplication, 'instance', return_value=fake), \
                 mock.patch.object(suitetheme, '_windows_scheme', return_value=Qt.ColorScheme.Dark):
             self.assertEqual(suitetheme._scheme(), Qt.ColorScheme.Dark, 'system: as Windows says')
