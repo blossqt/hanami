@@ -170,6 +170,32 @@ class ChoicesTests(unittest.TestCase):
         suitetheme.set_mode('light')
         self.assertEqual(suitetheme._scheme(), Qt.ColorScheme.Light)
 
+    def test_windows_dark_is_kept_when_qt_loses_it(self):
+        # After a full-screen game, Qt took Windows for light and Dockline's bar went light glass
+        # while Windows stayed dark (2026-12-03): as Windows is, read from its own setting, and put
+        # back within a couple of seconds.
+        from unittest import mock
+
+        class Hints:
+            scheme = Qt.ColorScheme.Light
+            def colorScheme(self):
+                return self.scheme
+            def setColorScheme(self, scheme):
+                self.scheme = scheme
+
+        hints = Hints()
+        fake = mock.Mock()
+        fake.styleHints.return_value = hints
+        fake.allWidgets.return_value = []
+        with mock.patch.object(suitetheme.QGuiApplication, 'instance', return_value=fake), \
+                mock.patch.object(suitetheme, '_windows_scheme', return_value=Qt.ColorScheme.Dark):
+            self.assertEqual(suitetheme._scheme(), Qt.ColorScheme.Dark, 'system: as Windows says')
+            suitetheme._keep_scheme()
+            self.assertEqual(hints.scheme, Qt.ColorScheme.Dark)
+            suitetheme.set_mode('light')                    # the suite's own choice still wins
+            suitetheme._keep_scheme()
+            self.assertEqual(hints.scheme, Qt.ColorScheme.Light)
+
     def test_an_apps_own_choice_wins(self):
         suitetheme.set_mode('light')
         suitetheme.app_mode('dark')
