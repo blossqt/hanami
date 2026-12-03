@@ -323,6 +323,7 @@ class _Job:
         self.staged: Path | None = None     # the new version, unpacked and checked, waiting to go in
         self.previous: list[str] = []       # what the old version had in its folder
         self.home: Path | None = None       # a copy updated where it is: its folder
+        self.release = None                 # the release being put in (its version is what gets recorded)
 
 
 class _Bridge(QObject):
@@ -1583,7 +1584,9 @@ class Controller(QObject):
         def work():
             try:
                 release = known or releases.latest(app)
-                self.latest[job.name] = release
+                job.release = release
+                if known is None:
+                    self.latest[job.name] = release
                 self._bridge.prepared.emit(job.name, installer.prepare(app, release, progress, job.cancel))
             except releases.ReleaseError as error:
                 self._bridge.finished.emit(job.name, str(error))
@@ -1655,7 +1658,9 @@ class Controller(QObject):
             self.settings.set_installed(name, None)
             self.problems.pop(name, None)
         else:
-            version = self.latest[name].version
+            # The version that went in, not the newest known now: a check during the job (0.5.70
+            # out while 0.5.67 downloaded) had 0.5.67 recorded as 0.5.70, and 0.5.70 never offered.
+            version = (job.release or self.latest[name]).version
             if job.home is None:
                 self.settings.set_installed(name, version, result)
             self.settings.set_told(name, version)
