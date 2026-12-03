@@ -788,6 +788,24 @@ class RestartTests(_Controlled):
         self.assertEqual(started, [('Grabbit', True), ('Grabbit', False)])
         self.assertEqual(hanami.catalog.BY_NAME['Grabbit'].startup_args, ('--startup',), 'Grabbit stays in the tray')
 
+    def test_the_version_that_went_in_is_recorded(self):
+        # 0.5.70 came out while Dockline 0.5.67 downloaded: 0.5.67 went in, recorded as 0.5.70, and
+        # 0.5.70 was never offered (2026-12-03).
+        from hanami import releases
+        asset = releases.Asset('Grabbit-9.0.0-win64.zip', 1, '0' * 64, 'https://example.invalid/g.zip')
+        recorded, told = [], []
+        self.controller.settings.set_installed = lambda name, version, *rest: recorded.append(version)
+        self.controller.settings.set_told = lambda name, version: told.append(version)
+        self.controller.open_app = lambda *args, **kwargs: None
+        job = hanami._Job('Grabbit', 'update')
+        job.release = releases.Release('Grabbit', '9.0.0', '', '', asset)
+        self.controller.latest['Grabbit'] = releases.Release('Grabbit', '9.0.1', '', '', asset)
+        self.controller.jobs['Grabbit'] = job
+        self.controller._job_finished('Grabbit', WORK / 'Grabbit')
+        self.assertEqual(recorded, ['9.0.0'])
+        self.assertEqual(told, ['9.0.0'])
+        self.assertEqual(self.controller.latest['Grabbit'].version, '9.0.1', 'still offered next')
+
 
 class SelfUpdateTests(_Controlled):
     """Hanami updating itself. Nothing is downloaded, started or quit: the new version is a folder
