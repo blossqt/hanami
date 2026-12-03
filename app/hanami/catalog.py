@@ -67,9 +67,10 @@ SUITE = (
              _DOCUMENTS / 'Keyglow' / 'dist' / 'Keyglow' / 'Keyglow.exe',
              'blossqt/keyglow', '90b65151eb455d45d0738241118b34d72d3867e3f22d998cf03458afdd1c3f28',
              only_once_installed=True),
-    # Offered for installing since 0.1.80 (the user, 2026-11-16). Built in its Craft Anything project.
+    # Offered for installing since 0.1.80 (the user, 2026-11-16). Built in its repo in Documents (the
+    # Craft Anything link to it was removed, 2026-12-03).
     SuiteApp('Dockline', 'A dock with live widgets in place of the Windows taskbar.', 'Dockline.exe',
-             _DOCUMENTS / 'Craft Anything' / 'lumabar-xyz' / 'app' / 'dist' / 'Dockline' / 'Dockline.exe',
+             _DOCUMENTS / 'Dockline' / 'dist' / 'Dockline' / 'Dockline.exe',
              'blossqt/dockline', '6f51fe14537a262dc627e5ab1e32979aa1bc55313e16699f441a66ab492339a1'),
 )
 
