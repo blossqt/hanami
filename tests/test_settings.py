@@ -21,7 +21,7 @@ os.environ.pop('HANAMI_DEV', None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QSlider  # noqa: E402
 
 qt = QApplication.instance() or QApplication([])
 
@@ -249,29 +249,13 @@ class GameTests(_Controlled):
 
 
 class GlassClearSettingTests(_Controlled):
-    """The glass's transparency, chosen on the Appearance page for the whole suite."""
+    """The glass's transparency: no longer chosen (2026-12-04) - always the clearest."""
 
-    def tearDown(self):
-        self.suitetheme._clear_value = None
-        super().tearDown()
-
-    def test_the_slider_sets_it_for_the_suite(self):
-        from unittest import mock
-        from hanami.ui import theme
-        with mock.patch.object(self.suitetheme, 'glass_on', lambda: True),                 mock.patch.object(theme, 'glass_on', lambda: True):
-            window = SettingsWindow([], False, (True, True, False))
-            self.assertTrue(window.clear_slider.isEnabled())
-            self.assertEqual(window.clear_slider.value(), self.suitetheme.CLEAR_DEFAULT)
-            window.clear_slider.setValue(80)
-            self.assertEqual(self.suitetheme.glass_clear(), 80)
-            self.assertEqual(window.clear_shown.text(), '80%')
-            self.suitetheme._clear_value = None                  # as another app would, reading it afresh
-            self.assertEqual(self.suitetheme.glass_clear(), 80, 'kept for the suite')
-            window.close()
-
-    def test_without_glass_the_slider_is_off(self):
+    def test_there_is_no_transparency_slider(self):
         window = SettingsWindow([], False, (True, True, False))
-        self.assertFalse(window.clear_slider.isEnabled(), 'offscreen: no glass to make clearer')
+        self.assertFalse(hasattr(window, 'clear_slider'))
+        names = [slider.accessibleName() for slider in window.findChildren(QSlider)]
+        self.assertNotIn('Glass transparency', names)
         window.close()
 
 
@@ -1112,6 +1096,49 @@ class PanelTests(_Controlled):
         self.assertFalse(self.panel.isVisible(), 'not past the tab’s end, even right at the edge')
         self.rest_at(s.right() - near + 6, s.center().y() + half - 4, 0.5)
         self.assertTrue(self.panel.isVisible(), 'a little in from the edge, level with the tab')
+
+    def test_the_sensitivity_sets_how_readily_the_edge_brings_it_out(self):
+        m, s = self.panel_module, self.screen
+        self.assertEqual(m.reach(m.SENSITIVITY), (m.NEAR, 0, m.DWELL), 'as it always was, as it comes')
+        self.assertEqual(self.controller.settings.panel_sensitivity, m.SENSITIVITY)
+        window = SettingsWindow([], False, (True, True, False), panel_sensitivity=30)
+        window.sensitivity_changed.connect(self.controller._sensitivity_changed)
+        try:
+            self.assertEqual(window.sensitivity_slider.value(), 30)
+            window.sensitivity_slider.setValue(100)
+            self.assertEqual(self.controller.settings.panel_sensitivity, 100, 'kept')
+            self.assertEqual(window.sensitivity_shown.text(), '100%')
+            near, spill, dwell = m.reach(100)
+            self.assertEqual((self.panel.near, self.panel.spill, self.panel.dwell), (near, spill, dwell))
+            self.assertTrue(self.panel.preview.isVisible(), 'a box shows where it opens from')
+            zone = self.panel.zone()
+            self.assertEqual(self.panel.preview.geometry(), zone)
+            self.assertEqual((zone.right(), zone.width()), (s.right(), near), 'against the edge, near deep')
+            self.assertGreater(zone.height(), self.panel.tab.height(), 'past the tab’s ends')
+            self.rest_at(s.right() - near + 10, s.center().y(), 0.3)
+            self.assertTrue(self.panel.isVisible(), 'further in than it used to, and at once')
+            self.rest_at(s.center().x(), s.center().y(), 0.7)
+            self.assertFalse(self.panel.isVisible())
+            window.sensitivity_slider.setValue(0)
+            near, spill, dwell = m.reach(0)
+            self.assertEqual((spill, self.panel.zone().height()), (0, self.panel.tab.height() + 1))
+            self.rest_at(s.right() - near - 6, s.center().y(), 0.6)
+            self.assertFalse(self.panel.isVisible(), 'least sensitive: not even a little in')
+            self.rest_at(s.right(), s.center().y(), dwell / 2)
+            self.assertFalse(self.panel.isVisible(), 'nor at once')
+            self.rest_at(s.right(), s.center().y(), dwell + 0.3)
+            self.assertTrue(self.panel.isVisible(), 'right against it, resting')
+            self.rest_at(s.center().x(), s.center().y(), 0.7)
+            window.panel_on.setChecked(False)
+            self.assertFalse(window.sensitivity_slider.isEnabled(), 'nothing to choose with the panel off')
+        finally:
+            window.close()
+            self.controller._sensitivity_changed(m.SENSITIVITY)
+            self.panel.preview.hide()
+            self.controller.settings._store.remove('panel/sensitivity')
+        self.controller.settings._store.setValue('panel/sensitivity', 9999)
+        self.assertEqual(self.controller.settings.panel_sensitivity, 100, 'within limits')
+        self.controller.settings._store.remove('panel/sensitivity')
 
     def test_not_at_the_ends_of_the_edge_nor_over_anything_full_screen(self):
         s = self.screen

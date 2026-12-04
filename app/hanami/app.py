@@ -42,7 +42,7 @@ from .stats import Sampler
 from .ui import icons, pins, suitesettings, theme
 from .ui.launcher import CardState, LauncherWindow, placeholder_icon
 from .ui.screentext import ScreenText
-from .ui.panel import BUTTONS, PAGES, TAB_LIMITS, TAB_LOOK, EdgePanel
+from .ui.panel import BUTTONS, PAGES, SENSITIVITY, SENSITIVITY_LIMITS, TAB_LIMITS, TAB_LOOK, EdgePanel
 from .ui.settings import SettingsWindow, glyph_font
 from .ui.sound import HEADPHONES, SPEAKER, SoundPopup, sounds_like_headphones
 
@@ -222,6 +222,19 @@ class Settings:
     def panel_tab(self, look: tuple[int, int, int]) -> None:
         for name, value in zip(('length', 'thickness', 'opacity'), look):
             self._store.setValue(f'panel/tab_{name}', int(value))
+
+    @property
+    def panel_sensitivity(self) -> int:
+        """How readily resting at the edge brings the panel out, 0 to 100% (panel.reach)."""
+        try:
+            value = int(self._store.value('panel/sensitivity', SENSITIVITY))
+        except (TypeError, ValueError):
+            return SENSITIVITY
+        return max(SENSITIVITY_LIMITS[0], min(SENSITIVITY_LIMITS[1], value))
+
+    @panel_sensitivity.setter
+    def panel_sensitivity(self, value: int) -> None:
+        self._store.setValue('panel/sensitivity', int(value))
 
     @property
     def pinned(self) -> list[pins.Pin]:
@@ -547,6 +560,7 @@ class Controller(QObject):
         self.panel.moved.connect(lambda place: setattr(self.settings, 'panel_place', place))
         self.panel.place = self.settings.panel_place
         self.panel.set_tab(*self.settings.panel_tab)
+        self.panel.set_sensitivity(self.settings.panel_sensitivity)
         self.panel.set_pages(self.settings.panel_pages)
         self.panel.set_buttons(self.settings.panel_buttons)
         self.monitors = brightness.Monitors(self._bridge.monitors_found.emit)
@@ -1068,8 +1082,16 @@ class Controller(QObject):
         self.panel.set_edge(edge)
 
     def _tab_changed(self, length: int, thickness: int, opacity: int) -> None:
+        longer = length != self.panel.tab.height()
         self.settings.panel_tab = length, thickness, opacity
         self.panel.set_tab(length, thickness, opacity)
+        if longer:                      # the tab's length is how much of the edge opens it, too
+            self.panel.preview_zone()
+
+    def _sensitivity_changed(self, value: int) -> None:
+        self.settings.panel_sensitivity = value
+        self.panel.set_sensitivity(value)
+        self.panel.preview_zone()
 
     def _output_chosen(self, which: str, output_id: str, name: str) -> None:
         self.settings.set_output(which, output_id, name)
@@ -1850,7 +1872,7 @@ class Controller(QObject):
         if window is not None:
             return window
         self._settings_apps = apps
-        self.settings_window = SettingsWindow(*args, apps=apps)
+        self.settings_window = SettingsWindow(*args, apps=apps, panel_sensitivity=self.settings.panel_sensitivity)
         self.settings_window.startup_changed.connect(self._startup_changed)
         self.settings_window.sound_changed.connect(self._sound_changed)
         self.settings_window.window_sound_changed.connect(self._window_sound_changed)
@@ -1858,6 +1880,7 @@ class Controller(QObject):
         self.settings_window.output_chosen.connect(self._output_chosen)
         self.settings_window.panel_changed.connect(self._panel_changed)
         self.settings_window.tab_changed.connect(self._tab_changed)
+        self.settings_window.sensitivity_changed.connect(self._sensitivity_changed)
         self.settings_window.pins_changed.connect(self._pins_changed)
         self.settings_window.pages_changed.connect(self._pages_changed)
         self.settings_window.panel_apps_changed.connect(self._panel_apps_changed)
