@@ -1,9 +1,9 @@
 """Hanami's settings: starting with Windows, the edge panel (its edge, its tab, what is pinned to
-it), the suite's appearance (light or dark, the glass's transparency, its animations), keeping quiet for games,
+it), the suite's appearance (light or dark, its animations), keeping quiet for games,
 the sound-output hotkey, updates, and about Hanami.
 
 The appearance is the whole suite's: what is chosen here is kept for every suite app
-(suitetheme.set_mode, set_glass_clear, set_motion), and each one running takes it within seconds.
+(suitetheme.set_mode, set_motion), and each one running takes it within seconds.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ class SettingsWindow(QWidget):
     output_chosen = Signal(str, str, str)           # 'speakers' or 'headphones', the output's id ('' for none), its name
     panel_changed = Signal(str)                     # the edge the panel slides out at: 'right', 'left' or '' (off)
     tab_changed = Signal(int, int, int)             # the panel's tab: its length and thickness (px), opacity at rest (%)
+    sensitivity_changed = Signal(int)               # how readily resting at the edge brings the panel out (%)
     pins_changed = Signal(list)                     # the panel's shortcuts: [pins.Pin]
     pages_changed = Signal(list)                    # the panel's pages: names from panel.PAGES, in order
     panel_apps_changed = Signal(list)               # the suite's apps left off the panel's apps page
@@ -66,7 +67,7 @@ class SettingsWindow(QWidget):
                  panel_pages: list[str] | None = None, brightness_on: bool = True,
                  text: tuple[bool, str] = (True, ''), panel_buttons: list[str] | None = None,
                  window_sound: bool = True, panel_hidden: list[str] | None = None,
-                 apps: list[str] | None = None):
+                 apps: list[str] | None = None, panel_sensitivity: int | None = None):
         super().__init__()
         # the apps it has ticks for: all, but for one shown only once it is on this PC
         self._apps = [app for app in SUITE if apps is None or app.name in apps]
@@ -78,7 +79,7 @@ class SettingsWindow(QWidget):
         self.nav, self.pages = frame.nav, frame.pages
         made = [self._general(start_with, starts_with_windows),
                 self._edge_panel(panel_edge, tab, list(pinned or []), panel_pages, brightness_on,
-                                 panel_buttons, panel_hidden or []),
+                                 panel_buttons, panel_hidden or [], panel_sensitivity),
                 self._appearance(), self._games(), self._sound(*sound, window_sound), self._screen_text(*text),
                 self._updates(*updates), self._about()]
         # Every page scrolls, as the other apps' do: one that didn't gave the window a least height
@@ -127,8 +128,9 @@ class SettingsWindow(QWidget):
 
     def _edge_panel(self, panel_edge: str, tab: tuple[int, int, int] | None, pinned: list,
                     panel_pages: list[str] | None = None, brightness_on: bool = True,
-                    panel_buttons: list[str] | None = None, panel_hidden: list[str] = ()) -> QWidget:
-        from .panel import BUTTONS, PAGES, TAB_LIMITS, TAB_LOOK     # (the panel's sound switch is drawn from here)
+                    panel_buttons: list[str] | None = None, panel_hidden: list[str] = (),
+                    sensitivity: int | None = None) -> QWidget:
+        from .panel import BUTTONS, PAGES, SENSITIVITY, SENSITIVITY_LIMITS, TAB_LIMITS, TAB_LOOK     # (the panel's sound switch is drawn from here)
         page, layout = self._page('Edge panel', '')
         frame, box = _section('')
         holder, self.panel_on = _switch('Slide out a panel at the edge of the screen',
@@ -152,6 +154,27 @@ class SettingsWindow(QWidget):
         row.addWidget(suitesettings.Segmented(list(self.edge_buttons.values())))
         row.addStretch(1)
         box.addLayout(row)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        value = SENSITIVITY if sensitivity is None else sensitivity
+        self.sensitivity_slider = QSlider(Qt.Horizontal)
+        self.sensitivity_slider.setRange(*SENSITIVITY_LIMITS)
+        self.sensitivity_slider.setValue(value)
+        self.sensitivity_slider.setCursor(Qt.PointingHandCursor)
+        self.sensitivity_slider.setAccessibleName('Edge sensitivity')
+        self.sensitivity_shown = _label(f'{value}%', role='dim')
+        self.sensitivity_shown.setMinimumWidth(48)
+        self.sensitivity_slider.valueChanged.connect(self._sensitivity_edited)
+        # pressed, before it moves: the box showing where it opens from, already
+        self.sensitivity_slider.sliderPressed.connect(lambda: self._sensitivity_edited(self.sensitivity_slider.value()))
+        row.addWidget(_label('Sensitivity'))
+        row.addWidget(self.sensitivity_slider, 1)
+        row.addWidget(self.sensitivity_shown)
+        box.addLayout(row)
+        self.sensitivity_note = _label('Higher opens it from further in, along more of the edge, and sooner. '
+                                       'A box shows where while you choose.', suitesettings.SMALL, role='dim',
+                                       wrap=True)
+        box.addWidget(self.sensitivity_note)
         layout.addWidget(frame)
         frame, box = _section('Pages')
         chosen = panel_pages if panel_pages else list(PAGES)
@@ -290,27 +313,12 @@ class SettingsWindow(QWidget):
         box.addLayout(row)
         layout.addWidget(frame)
 
-        frame, box = _section('Glass')
-        row = QHBoxLayout()
-        row.setSpacing(12)
-        self.clear_slider = QSlider(Qt.Horizontal)
-        self.clear_slider.setRange(0, 100)
-        self.clear_slider.setValue(theme.glass_clear())
-        self.clear_slider.setCursor(Qt.PointingHandCursor)
-        self.clear_slider.setAccessibleName('Glass transparency')
-        self.clear_shown = _label(f'{theme.glass_clear()}%', role='dim')
-        self.clear_shown.setMinimumWidth(48)
-        self.clear_slider.valueChanged.connect(self._clear_edited)
-        self.clear_slider.sliderReleased.connect(theme.glass_settled)
-        row.addWidget(_label('Transparency'))
-        row.addWidget(self.clear_slider, 1)
-        row.addWidget(self.clear_shown)
-        box.addLayout(row)
-        self._show_clear_enabled()
+        # The glass is always as clear as it goes (theme.glass_clear): no slider since 2026-12-04.
         if not theme.glass_on():
+            frame, box = _section('Glass')
             box.addWidget(_label('Glass needs Windows 11 with transparency effects on (Settings > Personalisation > '
                                  'Colours).', suitesettings.SMALL, role='dim', wrap=True))
-        layout.addWidget(frame)
+            layout.addWidget(frame)
 
         frame, box = _section('Motion')
         holder, self.motion = _switch('Animations', 'Also off when Windows’ animation effects are off.',
@@ -551,7 +559,8 @@ class SettingsWindow(QWidget):
 
     def _panel_edited(self, *_, emit: bool = True) -> None:
         on = self.panel_on.isChecked()
-        for button in [*self.edge_buttons.values(), *self.tab_sliders.values(), *self.button_switches.values()]:
+        for button in [*self.edge_buttons.values(), *self.tab_sliders.values(), *self.button_switches.values(),
+                       self.sensitivity_slider]:
             button.setEnabled(on)
         self._buttons_edited(emit=False)
         if hasattr(self, 'pin_note'):
@@ -641,6 +650,10 @@ class SettingsWindow(QWidget):
         self.brightness_switch.setEnabled(self.panel_on.isChecked() and 'levels' in names)
         if emit:
             self.buttons_changed.emit(names)
+
+    def _sensitivity_edited(self, value: int) -> None:
+        self.sensitivity_shown.setText(f'{value}%')
+        self.sensitivity_changed.emit(value)
 
     def _tab_edited(self) -> None:
         s = self.tab_sliders
@@ -761,28 +774,12 @@ class SettingsWindow(QWidget):
         self.checked.setText(text)
         self.check_button.setEnabled(not checking)
 
-    def _clear_edited(self, value: int) -> None:
-        self.clear_shown.setText(f'{value}%')
-        theme.set_glass_clear(value)
-        if not self.clear_slider.isSliderDown():      # a click or a key: the panels take it now
-            theme.glass_settled()
-
-    def _show_clear_enabled(self) -> None:
-        """The transparency slider works only where there is glass."""
-        self.clear_slider.setEnabled(theme.glass_on())
-
     def _appearance_changed(self) -> None:
         """The look, light or dark, or the animations changed (here, or in another copy): the
         choices show it."""
         try:
             for name, button in self.mode_buttons.items():
                 button.setChecked(theme.mode() == name)
-            self._show_clear_enabled()
-            if self.clear_slider.value() != theme.glass_clear() and not self.clear_slider.isSliderDown():
-                self.clear_slider.blockSignals(True)
-                self.clear_slider.setValue(theme.glass_clear())
-                self.clear_shown.setText(f'{theme.glass_clear()}%')
-                self.clear_slider.blockSignals(False)
             if self.motion.isChecked() != theme.motion_chosen():
                 self.motion.blockSignals(True)
                 self.motion.setChecked(theme.motion_chosen())

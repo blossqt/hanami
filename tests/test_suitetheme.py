@@ -220,8 +220,8 @@ class ChoicesTests(unittest.TestCase):
 
 
 class GlassClearTests(unittest.TestCase):
-    """How see-through the glass is: chosen in Hanami (0 to 100), its tint thinned or thickened to
-    match. 50 is what 100 was until 2026-11-26; beyond it, clearer still."""
+    """How see-through the glass is: fixed at 100 since 2026-12-04 (the slider is gone), on a scale
+    whose 25 is the tint as it always was and whose 50 is what 100 was until 2026-11-26."""
 
     def setUp(self):
         self._key = suitetheme._LOOK_KEY
@@ -236,67 +236,63 @@ class GlassClearTests(unittest.TestCase):
         except OSError:
             pass
 
-    def test_unset_it_is_as_the_glass_always_was(self):
-        self.assertEqual(suitetheme.glass_clear(), suitetheme.CLEAR_DEFAULT)
-        self.assertEqual(suitetheme._clear_scaled(100), 100)
-        self.assertEqual(suitetheme.veil().alpha(), 112 if suitetheme.is_dark() else 64)
+    def at(self, value):
+        """The glass as though at value on the scale (only tests and screenshots can choose one)."""
+        suitetheme._clear_value = value
 
-    def test_clearer_thins_the_tint_and_less_clear_thickens_it(self):
-        suitetheme.set_glass_clear(50)
+    def test_it_is_always_the_clearest(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('SUITE_GLASS_CLEAR', None)
+            self.assertEqual(suitetheme.glass_clear(), 100)
+            self.assertEqual(suitetheme.CLEAR_DEFAULT, 100)
+            self.assertEqual(suitetheme.veil().alpha(), 0, 'Acrylic alone')
+
+    def test_a_saved_choice_becomes_the_clearest_for_older_copies_too(self):
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, TEST_KEY) as key:
+            winreg.SetValueEx(key, 'GlassTransparency', 0, winreg.REG_DWORD, 30)
+            winreg.SetValueEx(key, 'GlassClear', 0, winreg.REG_DWORD, 60)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('SUITE_GLASS_CLEAR', None)
+            self.assertEqual(suitetheme.glass_clear(), 100, 'what the slider saved no longer counts')
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, TEST_KEY) as key:
+            self.assertEqual(winreg.QueryValueEx(key, 'GlassTransparency')[0], 100)
+            self.assertEqual(winreg.QueryValueEx(key, 'GlassClear')[0], 100, 'older copies: as clear as they go')
+
+    def test_the_scale_still_thins_and_thickens_the_tint(self):
+        self.at(25)
+        self.assertEqual(suitetheme._clear_scaled(100), 100, 'as it always was')
+        self.at(50)
         self.assertEqual(suitetheme._clear_scaled(160), 0, 'no tint of its own')
-        self.assertEqual(suitetheme.veil().alpha(), 0, "a window's veil too (over Acrylic)")
-        suitetheme.set_glass_clear(40)
+        self.at(40)
         self.assertEqual(suitetheme._clear_scaled(160), 64)
-        suitetheme.set_glass_clear(0)
+        self.at(0)
         self.assertEqual(suitetheme._clear_scaled(160), 255, 'twice as thick, as far as it goes')
-        suitetheme.set_glass_clear(250)
-        self.assertEqual(suitetheme.glass_clear(), 100, 'kept within 0 to 100')
 
     def test_text_behind_still_tints_it_however_clear(self):
         """At 85% the user once saw the text behind a window read as clearly as the window's own:
-        what text behind adds to the tint stays, mostly, however clear the glass is chosen."""
-        suitetheme.set_glass_clear(25)
+        what text behind adds to the tint stays, mostly, however clear the glass is."""
+        self.at(25)
         self.assertEqual(suitetheme._clear_scaled(40, 150, 235), 190, 'as it has always been')
-        suitetheme.set_glass_clear(42)
+        self.at(42)
         self.assertEqual(suitetheme._clear_scaled(40, 0, 235), 12, 'calm behind: clear')
         self.assertGreaterEqual(suitetheme._clear_scaled(40, 150, 235), 120, 'text behind: still tinted')
-        suitetheme.set_glass_clear(100)
+        self.at(100)
         self.assertEqual(suitetheme._clear_scaled(40, 150, 235), 75, 'at 100%: half of it')
 
-    def test_beyond_the_former_most_everything_thins_further(self):
-        """The user found the former 100% "about 60%" see-through (2026-11-26): past it, the
-        panels thin; a framed window is Acrylic alone, drawn by Windows, so it stays smooth as it
-        is dragged (2026-11-27)."""
+    def test_at_the_clearest_the_panels_thin_and_framed_windows_are_acrylic_alone(self):
+        """A framed window is Acrylic alone, drawn by Windows, so it stays smooth as it is dragged
+        (2026-11-27)."""
         glass = mock.patch.object(suitetheme, 'glass_on', return_value=True)     # offscreen has none
         glass.start()
         self.addCleanup(glass.stop)
-        suitetheme.set_glass_clear(50)
+        self.at(50)
         panel = suitetheme.panel_fill().alpha()
-        suitetheme.set_glass_clear(100)
+        self.at(100)
         self.assertLess(suitetheme.panel_fill().alpha(), panel * 0.5)
         self.assertEqual(suitetheme.veil().alpha(), 0, 'Acrylic alone')
         window = QWidget()
         window.setWindowFlags(Qt.Window)
         self.assertFalse(suitetheme._painted(window), "a framed window doesn't draw its own glass")
-
-    def test_a_choice_on_the_former_scale_is_kept_as_it_looked(self):
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, TEST_KEY) as key:
-            winreg.SetValueEx(key, 'GlassClear', 0, winreg.REG_DWORD, 100)
-        self.assertEqual(suitetheme.glass_clear(), 50, 'the former 100% is 50% now')
-        suitetheme.set_glass_clear(80)
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, TEST_KEY) as key:
-            self.assertEqual(winreg.QueryValueEx(key, 'GlassTransparency')[0], 80)
-            self.assertEqual(winreg.QueryValueEx(key, 'GlassClear')[0], 100, 'older copies: as clear as they go')
-
-    def test_another_app_takes_it_within_seconds(self):
-        suitetheme.glass_clear()
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, TEST_KEY) as key:      # as Hanami, elsewhere
-            winreg.SetValueEx(key, 'GlassTransparency', 0, winreg.REG_DWORD, 30)
-        called = []
-        suitetheme.on_restyle(lambda: called.append(True))
-        suitetheme._look_changed()
-        self.assertEqual(suitetheme.glass_clear(), 30)
-        self.assertTrue(called)
 
 
 class LightTests(unittest.TestCase):
