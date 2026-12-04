@@ -13,7 +13,8 @@ along the edge its middle is, as a share of the screen's height). The tab keeps 
 games and anything else full screen (quiet), and of the panel itself while that is out.
 
 The pointer need not be right against the edge: anywhere within NEAR of it, level with the tab,
-will do. Only an edge with no screen beyond it counts - passing through to another screen
+will do. How far in, how far past the tab's ends and how long it must rest (DWELL) all follow the
+sensitivity chosen in Settings (reach); while that is being chosen, a box shows where (_ZonePreview). Only an edge with no screen beyond it counts - passing through to another screen
 never brings the panel out - and the pointer has to stay a moment (DWELL), with no button held,
 and not over a game or anything else full screen (quiet, as Hanami says). While one of those is
 in front, the panel doesn't watch the pointer at all: it only looks, now and then (QUIET_EVERY),
@@ -71,8 +72,11 @@ def SPRING(t: float) -> float:  # noqa: N802 - an easing, used as a constant
 
 
 MARGIN = 10           # between the panel and the screen's edge
-NEAR = 24               # px in from the screen's edge that count as at it
-DWELL = 0.15            # s the pointer rests at the edge before the panel comes out
+NEAR = 24               # px in from the screen's edge that count as at it (at the default sensitivity)
+DWELL = 0.15            # s the pointer rests at the edge before the panel comes out (likewise)
+SENSITIVITY = 50        # % as it comes: NEAR, DWELL and no more of the edge than the tab's length
+SENSITIVITY_LIMITS = 0, 100
+PREVIEW_FOR = 1500      # ms the box showing where it opens from stays after the sensitivity last moved
 LEAVE = 0.45            # s after the pointer leaves it before it slides away
 WATCH_MS = 30
 TAB_LOOK = 76, 5, 30    # the tab as it comes: its length and thickness (px), how opaque at rest (%)
@@ -80,6 +84,23 @@ TAB_LIMITS = (40, 240), (3, 12), (10, 100)
 TAB_EVERY = 0.4         # s between looks at whether the tab should show, and where
 QUIET_EVERY = 1000      # ms between looks at whether a game, or anything full screen, has left the front
 EDGES = {'right': 'Right', 'left': 'Left'}
+
+
+def _between(value: float, low: float, middle: float, high: float) -> float:
+    """low at 0%, middle at the default sensitivity, high at 100%: in a straight line either side."""
+    if value <= SENSITIVITY:
+        return low + (middle - low) * value / SENSITIVITY
+    return middle + (high - middle) * (value - SENSITIVITY) / (100 - SENSITIVITY)
+
+
+def reach(sensitivity: int) -> tuple[int, int, float]:
+    """What a sensitivity (0 to 100%) makes of the edge: how far in from it the pointer counts as at
+    it (px), how far past each end of the tab (px), and how long it must rest there (s). At the
+    default, NEAR, none and DWELL: as it always was. Lower asks for the pointer right against the
+    edge and resting longer; higher opens it from further in, along more of the edge, at once."""
+    value = max(SENSITIVITY_LIMITS[0], min(SENSITIVITY_LIMITS[1], int(sensitivity)))
+    return (round(_between(value, 4, NEAR, 80)), round(_between(value, 0, 0, 120)),
+            round(_between(value, 0.4, DWELL, 0.0), 3))
 
 
 def pointer() -> QPoint:
@@ -123,8 +144,8 @@ def home_screen(edge: str) -> QRect | None:
     return screen.geometry() if screen is not None else None
 
 
-def at_edge(point: QPoint, edge: str) -> QRect | None:
-    """The tab's screen, if the pointer is on it within NEAR of its edge - or None. Only that
+def at_edge(point: QPoint, edge: str, near: int = NEAR) -> QRect | None:
+    """The tab's screen, if the pointer is on it within near of its edge - or None. Only that
     screen's edge counts: crossing from one monitor to another never brings the panel out (on H's
     125% second monitor the edge it shares with the main one did, in Qt's gap between them, and the
     panel came out there half laid out for the other monitor's scale)."""
@@ -132,8 +153,55 @@ def at_edge(point: QPoint, edge: str) -> QRect | None:
     if screen is None or QGuiApplication.screenAt(point) is not screen:
         return None
     g = screen.geometry()
-    on = point.x() > g.right() - NEAR if edge == 'right' else point.x() < g.left() + NEAR
+    on = point.x() > g.right() - near if edge == 'right' else point.x() < g.left() + near
     return g if on else None
+
+
+class _ZonePreview(QWidget):
+    """A box over where resting the pointer brings the panel out, while the sensitivity (or the
+    tab's length) is being chosen: the suite's pink, see-through, and never in the way of a click."""
+
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
+                         | Qt.NoDropShadowWindowHint | Qt.WindowTransparentForInput)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.edge = 'right'
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(PREVIEW_FOR)
+        self._timer.timeout.connect(self.hide)
+
+    def show_at(self, area: QRect, edge: str) -> None:
+        """Over area for PREVIEW_FOR from now (again, if it is already showing)."""
+        self.edge = edge
+        if self.geometry() != area:
+            self.setGeometry(area)
+        self.update()
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self._timer.start()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        pink = QColor(theme.ACCENT)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        # rounded only on the side away from the edge, square against it
+        bleed = 8.0
+        r = r.adjusted(0, 0, bleed, 0) if self.edge == 'right' else r.adjusted(-bleed, 0, 0, 0)
+        path = QPainterPath()
+        path.addRoundedRect(r, 6, 6)
+        fill = QColor(pink)
+        fill.setAlpha(70)
+        painter.fillPath(path, fill)
+        line = QColor(theme.ROSE if not theme.is_dark() else theme.ACCENT)
+        line.setAlpha(230)
+        painter.setPen(QPen(line, 2, Qt.DashLine))
+        painter.setClipRect(self.rect())
+        painter.drawPath(path)
+        painter.end()
 
 
 class _EdgeTab(QWidget):
@@ -834,6 +902,9 @@ class EdgePanel(QWidget):
         self._tab_looked = 0.0
         self._tab_dragging = False
         self._hushed = False            # a game, or anything full screen, in front: nothing watched
+        self.sensitivity = SENSITIVITY
+        self.near, self.spill, self.dwell = reach(SENSITIVITY)
+        self.preview = _ZonePreview()
 
     # ------------------------------------------------------------------ what it holds
 
@@ -1092,6 +1163,30 @@ class EdgePanel(QWidget):
         if self.edge and not self._tab_dragging:
             self._show_tab()
 
+    def set_sensitivity(self, sensitivity: int) -> None:
+        """How readily resting at the edge brings it out (reach), from now on."""
+        self.sensitivity = max(SENSITIVITY_LIMITS[0], min(SENSITIVITY_LIMITS[1], int(sensitivity)))
+        self.near, self.spill, self.dwell = reach(self.sensitivity)
+        self._resting_since = None
+
+    def zone(self) -> QRect | None:
+        """Where on the screen resting brings it out (as at_edge and _zone judge it), or None with
+        the panel off or no edge to watch."""
+        screen = home_screen(self.edge) if self.edge else None
+        if screen is None:
+            return None
+        top, bottom = self._zone(screen)
+        x = screen.right() - self.near + 1 if self.edge == 'right' else screen.left()
+        return QRect(x, top, self.near, bottom - top + 1)
+
+    def preview_zone(self) -> None:
+        """Show, for a moment, where resting brings it out (as the sensitivity is chosen)."""
+        area = self.zone()
+        if area is None:
+            self.preview.hide()
+            return
+        self.preview.show_at(area, self.edge)
+
     def set_edge(self, edge: str | None) -> None:
         """Watch that edge of the screen ('left' or 'right'), or none."""
         self.edge = edge if edge in EDGES else None
@@ -1104,6 +1199,7 @@ class EdgePanel(QWidget):
         else:
             self._watch.stop()
             self.tab.hide()
+            self.preview.hide()
             if self.isVisible():
                 self.hide()
 
@@ -1184,7 +1280,7 @@ class EdgePanel(QWidget):
         if self.isVisible() and not self._leaving:
             near = self.frameGeometry().adjusted(-24, -24, 24, 24)
             sliding = any(row.held for row in self.brightness_rows + [self.volume])     # dragged past its edge, a slider still holds it
-            if sliding or near.contains(point) or at_edge(point, self.edge) is not None:
+            if sliding or near.contains(point) or at_edge(point, self.edge, self.near) is not None:
                 self._left_at = None
             elif self._left_at is None:
                 self._left_at = now
@@ -1193,7 +1289,7 @@ class EdgePanel(QWidget):
             return
         if self.isVisible():
             return
-        screen = at_edge(point, self.edge)
+        screen = at_edge(point, self.edge, self.near)
         top, bottom = self._zone(screen) if screen is not None else (0, -1)
         if not top <= point.y() <= bottom:
             self._resting_since = None
@@ -1201,7 +1297,7 @@ class EdgePanel(QWidget):
         if self._resting_since is None:
             self._resting_since = now
             self._prepare(screen)
-        elif now - self._resting_since >= DWELL and self.allowed():
+        elif now - self._resting_since >= self.dwell and self.allowed():
             self._resting_since = None
             self.slide_out(screen)
 
@@ -1214,9 +1310,11 @@ class EdgePanel(QWidget):
 
     def _zone(self, screen: QRect) -> tuple[int, int]:
         """Where along the edge resting brings it out: level with the tab, from its top to its
-        bottom (the user's wish: more of the edge than that brought it out unasked)."""
+        bottom (the user's wish: more of the edge than that brought it out unasked) - and, chosen
+        more sensitive than it comes, spill further past each end, as far as the screen goes."""
         tab = self._middle(screen, self.tab.height())
-        return round(tab - self.tab.height() / 2), round(tab + self.tab.height() / 2)
+        top, bottom = round(tab - self.tab.height() / 2), round(tab + self.tab.height() / 2)
+        return max(screen.top(), top - self.spill), min(screen.bottom(), bottom + self.spill)
 
     def _places(self, screen: QRect) -> tuple[QPoint, QPoint]:
         """Where it rests, and where it comes from and goes to: the same place - it grows out of its
