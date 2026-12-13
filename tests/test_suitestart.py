@@ -67,10 +67,11 @@ class SwitchTest(unittest.TestCase):
         self.addCleanup(self._clear_key)
 
     def _clear_key(self):
-        try:
-            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, TEST_KEY)
-        except OSError:
-            pass
+        for key in (TEST_KEY, TEST_KEY.rsplit('\\', 1)[0]):     # its Run key, then Software\HanamiTests
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+            except OSError:
+                pass
 
     def _run_entry(self, value):
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, TEST_KEY) as key:
@@ -172,6 +173,7 @@ class RealTaskTest(unittest.TestCase):
                 self.assertTrue(suitestart.is_on('Tester'))
             finally:
                 suitestart.turn_off('Tester')
+                SwitchTest._clear_key(self)
             self.assertFalse(suitestart.is_on('Tester'))
 
 
