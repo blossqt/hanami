@@ -28,6 +28,13 @@ qt = QApplication.instance() or QApplication([])
 from hanami import app as hanami  # noqa: E402
 from hanami.ui.settings import SettingsWindow  # noqa: E402
 
+# The sign-in switch, stood in for: the real one makes and asks about this PC's own sign-in task
+# (schtasks, through subprocess, which some tests stand in for too).
+SIGN_IN = {'on': False}
+hanami.win32.starts_with_windows = lambda: SIGN_IN['on']
+hanami.win32.set_start_with_windows = lambda on: SIGN_IN.update(on=on)
+hanami.win32.refresh_start_with_windows = lambda: None
+
 
 class StartWithTests(unittest.TestCase):
     def test_the_apps_can_be_chosen_whether_or_not_hanami_starts_at_sign_in(self):
