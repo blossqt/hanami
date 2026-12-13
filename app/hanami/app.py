@@ -34,7 +34,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QFont, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
-from . import (APP_NAME, __version__, audio, brightness, catalog, feel, installer, releases, sensors, suitelog,
+from . import (APP_NAME, __version__, audio, brightness, catalog, early, feel, installer, releases, sensors, suitelog,
                suiteocr, win32)
 from .host import TrayHost
 from .hotkeys import Hotkeys, HotkeyError, normalize
@@ -542,8 +542,10 @@ class Controller(QObject):
         self._hand_over_timer = QTimer(self, interval=HAND_OVER_EVERY * 1000)
         self._hand_over_timer.timeout.connect(self._try_hand_over)
         self._held: list[tuple[str, str, QIcon]] = []     # notifications kept back while a game is in front
+        early.mark('audio watched')
         self._make_tray()
         self._listen()
+        early.mark('tray made')
         self.sound_popup: SoundPopup | None = None
         self._unmatched = ''                            # an output in use that is neither chosen one
         self.panel = EdgePanel(quiet=self._panel_quiet)
@@ -572,12 +574,14 @@ class Controller(QObject):
             change.connect(lambda _: self._look_for_monitors())
         self._look_for_monitors()
         self.panel.set_edge(self.settings.panel_edge)
+        early.mark('edge panel made')
         self._panel_icons: dict[str, tuple] = {}
         self.screen_text = ScreenText(self)
         self.hotkeys = Hotkeys(self)
         self.hotkeys.pressed.connect(self._hotkey)
         self.sound_problem = self.text_problem = ''
         self._register_hotkeys()
+        early.mark('hotkeys registered')
         theme.on_game(self._game_changed)
         self._poll = QTimer(self, interval=2000)
         self._poll.timeout.connect(self._poll_tick)
@@ -2146,6 +2150,8 @@ def _after(argv: list[str], flag: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
     suitelog.start(APP_NAME)
+    early.mark('Hanami loaded')
+    early.print_marks()
     if '--self-test' in argv:
         return self_test(argv)
     if '--finish-update' in argv:
@@ -2160,6 +2166,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationVersion(__version__)
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(icons.app_icon())
+    early.mark('Qt up')
 
     if '--send' in argv:
         message = argv[argv.index('--send') + 1] if len(argv) > argv.index('--send') + 1 else 'show'
@@ -2175,6 +2182,8 @@ def main(argv: list[str] | None = None) -> int:
 
     controller = Controller(startup='--startup' in argv, updated=_after(argv, '--updated'),
                             failed=_after(argv, '--update-failed'), reopen=_after(argv, '--reopen'))
+    early.mark('Controller made')
+    QTimer.singleShot(0, lambda: early.mark('ready'))
     if not controller.host.listening:
         QMessageBox.warning(None, 'Hanami', 'The suite tray icon is not available. Each app shows its own tray icon.')
     code = app.exec()
