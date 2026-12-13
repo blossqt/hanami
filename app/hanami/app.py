@@ -593,7 +593,9 @@ class Controller(QObject):
         self._refresh()
         restarted = bool(updated or failed)                     # by an update: as it was, nothing more
         if (startup or not DEV) and not restarted:
-            QTimer.singleShot(2500, self._start_chosen)         # whenever Hanami starts, not only at sign-in
+            # At sign-in at once: the apps' own starts are what keep the desktop waiting. Otherwise
+            # after Hanami's own window has had its moment.
+            QTimer.singleShot(0 if startup else 2500, self._start_chosen)
         if not startup and not DEV and not restarted:
             self.show_window()
         if reopen:
@@ -606,10 +608,18 @@ class Controller(QObject):
                       icons.app_icon(), 6000)
         self._clear_leftovers()
         threading.Thread(target=self._sweep, name='hanami-sweep', daemon=True).start()
+        threading.Thread(target=self._refresh_sign_in, name='hanami-sign-in', daemon=True).start()
         QTimer.singleShot(WARM_AFTER, self._warm_up)
         if not self.settings.set_up and getattr(sys, 'frozen', False):
             self.settings.set_up = True
             QTimer.singleShot(1000, self._add_to_start_menu)
+
+    @staticmethod
+    def _refresh_sign_in() -> None:
+        try:
+            win32.refresh_start_with_windows()
+        except Exception:  # noqa: BLE001 - the Run entry it was still starts Hanami
+            traceback.print_exc()
 
     # ------------------------------------------------------------------ apps
 
