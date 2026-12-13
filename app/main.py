@@ -14,7 +14,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hanami import early  # noqa: E402
 
 early.mark('Python up')
-early.start_chosen(sys.argv)
+try:
+    early.start_chosen(sys.argv)
+except Exception:  # noqa: BLE001 - Hanami starts them itself a moment later, and must start whatever happens here
+    pass
 
 from hanami.app import main  # noqa: E402
 
