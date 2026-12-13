@@ -14,6 +14,8 @@ Written once, here in Hanami, and copied into each app:
                     and switches, with suiteicons.py and Geist Serif
     suitelog.py     the Qt apps and Homework Hub: a windowed exe's prints, tracebacks and
                     native crashes, in a log
+    suitestart.py   the apps that start with Windows themselves (Keytap, Dropshift, Dockline):
+                    a sign-in task in place of the Run key's slow queue
     suiteocr.py     Dropshift: Windows' text recognition
     suiteweb.py     Grabbit and Dropshift: a site's full-size picture, and its robot check
     release kit     build\\release.py, release.ps1 and ed25519.py: publishing a
@@ -52,6 +54,8 @@ COPIES = {
     ROOT / 'app' / 'hanami' / 'ui' / 'GeistSerif-Regular.ttf': [app / 'ui' for app in QT_APPS + [KEYGLOW]] + [DOCKLINE],
     ROOT / 'app' / 'hanami' / 'ui' / 'GeistSerif-OFL.txt': [app / 'ui' for app in QT_APPS + [KEYGLOW]] + [DOCKLINE],
     ROOT / 'app' / 'hanami' / 'suitelog.py': QT_APPS + [KEYGLOW, DOCUMENTS / 'homework-hub'],
+    ROOT / 'app' / 'hanami' / 'suitestart.py': [DOCUMENTS / 'Keytap' / 'app' / 'keytap',
+                                                DOCUMENTS / 'Dropshift' / 'app' / 'dropshift', DOCKLINE],
     ROOT / 'app' / 'hanami' / 'suiteocr.py': [DOCUMENTS / 'Dropshift' / 'app' / 'dropshift'],
     ROOT / 'app' / 'hanami' / 'suiteweb.py': [DOCUMENTS / 'Dropshift' / 'app' / 'dropshift',
                                               DOCUMENTS / 'Grabbit' / 'app' / 'grabbit'],

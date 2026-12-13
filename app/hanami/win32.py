@@ -5,9 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
-import sys
 import threading
-import winreg
 from ctypes import wintypes
 from pathlib import Path
 
@@ -165,36 +163,24 @@ def buttons_down() -> bool:
 
 # --------------------------------------------------------------------------- start with Windows
 
-_RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
-_RUN_NAME = 'Hanami'
-
-
-def launch_command() -> str:
-    if getattr(sys, 'frozen', False):
-        return f'"{sys.executable}" --startup'
-    pythonw = Path(sys.executable).with_name('pythonw.exe')
-    main = Path(__file__).resolve().parents[1] / 'main.py'
-    return f'"{pythonw}" "{main}" --startup'
+# Through suitestart: a sign-in task, which Windows starts at once, not the Run key's slow queue.
+_ARGS = ('--startup',)
 
 
 def starts_with_windows() -> bool:
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
-            winreg.QueryValueEx(key, _RUN_NAME)
-            return True
-    except OSError:
-        return False
+    from . import suitestart
+    return suitestart.is_on('Hanami')
 
 
 def set_start_with_windows(enabled: bool) -> None:
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
-        if enabled:
-            winreg.SetValueEx(key, _RUN_NAME, 0, winreg.REG_SZ, launch_command())
-        else:
-            try:
-                winreg.DeleteValue(key, _RUN_NAME)
-            except FileNotFoundError:
-                pass
+    from . import suitestart
+    suitestart.set_on('Hanami', enabled, _ARGS)
+
+
+def refresh_start_with_windows() -> None:
+    """At each start (on a thread of its own): an old Run entry becomes a sign-in task."""
+    from . import suitestart
+    suitestart.refresh('Hanami', _ARGS)
 
 
 # --------------------------------------------------------------------------- Start menu
