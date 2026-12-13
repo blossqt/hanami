@@ -32,13 +32,15 @@ def _created() -> float:
     try:
         import ctypes
         from ctypes import wintypes
-        times = [wintypes.FILETIME() for _ in range(4)]
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL('kernel32')        # its own: argtypes set here reach no other module
         kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        times = [wintypes.FILETIME() for _ in range(4)]
         if kernel32.GetProcessTimes(kernel32.GetCurrentProcess(), *(ctypes.byref(t) for t in times)):
             ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime     # 100 ns since 1601
             return ticks / 1e7 - 11644473600
-    except (AttributeError, OSError):
+    except Exception:  # noqa: BLE001 - a mark counted from now is still a mark; a start must never fail here
         pass
     return time.time()
 
