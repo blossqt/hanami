@@ -319,7 +319,7 @@ class _Handle(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        c = theme.colors()
+        c = theme.colors_at(self)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
@@ -411,7 +411,7 @@ class _AddButton(QWidget):
             self.clicked.emit()
 
     def paintEvent(self, event):
-        c = theme.colors()
+        c = theme.colors_at(self)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         box = QRectF((self.width() - PIN_ICON) / 2 + 0.5, 4.5, PIN_ICON - 1, PIN_ICON - 1)
@@ -462,7 +462,7 @@ class _Stat(QWidget):
         theme.animate(glide)
 
     def paintEvent(self, event):
-        c = theme.colors()
+        c = theme.colors_at(self)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         line = QRectF(0, 0, self.width(), 18)
@@ -553,20 +553,23 @@ class _Level(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        c = theme.colors()
+        c = theme.colors_at(self)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         line = QRectF(0, 0, self.width(), 18)
+        value = f'{self.value}%'
+        painter.setFont(theme.font(9.5, QFont.DemiBold))
+        room = self.width() - painter.fontMetrics().horizontalAdvance(value) - 6     # clear of the value: 100% is wider than 87%
         painter.setFont(theme.font(9))
         painter.setPen(c.dim)
-        room, name = self.width() - 34, self.name
+        name = self.name
         if painter.fontMetrics().horizontalAdvance(name) > room and ' ' in name.strip():
             name = name.strip().split(' ', 1)[1]           # "DELL G2524H": the model says which
-        theme.draw_line(painter, line.adjusted(0, 0, -34, 0), Qt.AlignLeft | Qt.AlignVCenter | Qt.TextSingleLine,
+        theme.draw_line(painter, QRectF(0, 0, room, line.height()), Qt.AlignLeft | Qt.AlignVCenter | Qt.TextSingleLine,
                          painter.fontMetrics().elidedText(name, Qt.ElideRight, room))
         painter.setFont(theme.font(9.5, QFont.DemiBold))
         painter.setPen(c.text)
-        theme.draw_line(painter, line, Qt.AlignRight | Qt.AlignVCenter, f'{self.value}%')
+        theme.draw_line(painter, line, Qt.AlignRight | Qt.AlignVCenter, value)
         track = self._track()
         painter.setPen(Qt.NoPen)
         painter.setBrush(c.border)
@@ -613,7 +616,7 @@ class _Fold(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        c = theme.colors()
+        c = theme.colors_at(self)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
@@ -755,7 +758,7 @@ class _Dots(QWidget):
             self.chosen.emit(min(range(self.count), key=lambda i: abs(self._x(i) - x)))
 
     def paintEvent(self, event):
-        c = theme.colors()
+        c = theme.colors_at(self)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         middle = self.height() / 2
@@ -790,7 +793,8 @@ class EdgePanel(QWidget):
                          | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        theme.frost(self, fade=False)               # it slides out instead
+        theme.frost(self, fade=False, own_words=True)   # it slides out instead; its words and marks follow
+        # what is behind them (theme.colors_at), not one colour for every background
         self.setFixedWidth(WIDTH)
         self.quiet = quiet
         self.edge: str | None = None
