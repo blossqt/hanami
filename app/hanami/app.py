@@ -2507,6 +2507,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
     app = QApplication(argv[:1])
     theme.install(app)
+    theme.forget_retired_choices()      # the Animations switch and the Games page are gone (2026-12-18)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(__version__)
     app.setQuitOnLastWindowClosed(False)
