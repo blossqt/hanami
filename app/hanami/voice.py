@@ -55,6 +55,9 @@ FEED_NAME = 'Hanami Microphone Feed'           # its input ("CABLE Input"), whic
 RESTART_INSTALL = 'Restart Windows to finish installing VB-CABLE.'
 RESTART_REMOVE = 'Restart Windows to finish removing VB-CABLE.'
 NOT_INSTALLED = 'Noise suppression is not installed.'
+INSTALLED = 'Noise suppression is installed.'
+ABOUT = ('Takes keyboard and mouse clicks, fans and other background noise out of your microphone, '
+         'with about 30 ms of delay. It sends your voice to other apps through VB-CABLE.')
 
 # HanamiVoice.exe's exit codes for VB-CABLE (engine\cable.h), and two of Hanami's own
 DONE, NOT_ADMINISTRATOR, FILES_CHANGED, SETUP_NOT_STARTED, SETUP_FAILED = 0, 21, 22, 23, 24
