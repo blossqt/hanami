@@ -2273,7 +2273,7 @@ class NoisePageTests(unittest.TestCase):
         self.assertIs(self.window.pages.currentWidget(), self.window._voice_page)
         from PySide6.QtWidgets import QLabel
         heads = [w.text() for w in self.window._voice_page.findChildren(QLabel) if w.objectName() == 'section_title']
-        self.assertEqual(heads, ['Virtual microphone'], 'the untitled section with the switch first, then this')
+        self.assertEqual(heads, ['Setup'], 'the untitled section with the switch first, then this')
 
     def test_not_installed_it_is_only_its_status_and_install(self):
         w, said = self.window, []
@@ -2283,6 +2283,8 @@ class NoisePageTests(unittest.TestCase):
         self.assertEqual(w.module_status.text(), 'Noise suppression is not installed.')
         self.assertFalse(w.module_install.isHidden())
         self.assertEqual(w.module_install.text(), 'Install')
+        self.assertFalse(w.module_about.isHidden(), 'what it is, before it is installed')
+        self.assertIs(w.module_block.parentWidget(), w.voice_section)
         self.assertTrue(w.module_remove.isHidden() and w.module_progress.isHidden() and w.module_problem.isHidden())
         w.module_install.click()
         self.assertEqual(said, ['install'])
@@ -2302,9 +2304,12 @@ class NoisePageTests(unittest.TestCase):
         w, said = self.window, []
         w.voice_module_asked.connect(said.append)
         self.assertFalse(w.voice_controls.isHidden() or w.cable_section.isHidden())
-        self.assertTrue(w.module_status.isHidden() and w.module_install.isHidden())
+        self.assertEqual(w.module_status.text(), 'Noise suppression is installed.')
+        self.assertTrue(w.module_install.isHidden() and w.module_about.isHidden())
         self.assertFalse(w.module_remove.isHidden())
-        self.assertEqual(w.module_remove.text(), 'Remove noise suppression')
+        self.assertEqual(w.module_remove.text(), 'Remove')
+        self.assertIs(w.module_block.parentWidget(), w.cable_section, 'its row is in Setup, over VB-CABLE\'s')
+        self.assertEqual(w.voice_status.objectName(), 'about', 'the status is the line under the switch\'s name')
         w.module_remove.click()
         self.assertEqual(said, ['remove'])
         w.show_module(True, removable=False)
@@ -2371,11 +2376,8 @@ class NoisePageTests(unittest.TestCase):
     def test_renamed_devices(self):
         from hanami.voice import Cable
         w = self.window
-        w.show_cable(Cable(True, True))
-        self.assertIn('CABLE Output (VB-Audio Virtual Cable)', w.voice_hint.text())
         w.show_cable(Cable(True, True, renamed=True))
-        self.assertEqual(w.voice_hint.text(), 'In Discord and other apps, select Hanami Microphone as the microphone '
-                                              'and turn off their noise suppression.')
+        self.assertFalse(hasattr(w, 'voice_hint'), 'no line telling other apps what to pick (H, 2026-12-18)')
         self.assertTrue(w.cable_rename.isHidden())
         w.show_cable(Cable(True, True, rename=True))
         self.assertEqual(w.cable_status.text(), 'VB-CABLE is installed. Its devices were not renamed.')
@@ -2602,13 +2604,11 @@ class NoiseSuppressionTests(_Controlled):
             self.assertEqual(elevated, [])
             self.assertTrue(_wait(lambda: not window.cable_rename.isHidden()))
             self.assertEqual(window.cable_status.text(), 'VB-CABLE is installed. Its devices were not renamed.')
-            self.assertIn('CABLE Output (VB-Audio Virtual Cable)', window.voice_hint.text())
             renamed[0] = True
             window.cable_rename.click()
             self.assertTrue(_wait(lambda: not c._cable_busy and c.settings.cable_rename == 'done'))
             self.assertEqual(elevated, ['rename'])
             self.assertTrue(_wait(lambda: window.cable_rename.isHidden()))
-            self.assertTrue(_wait(lambda: 'select Hanami Microphone as' in window.voice_hint.text()))
             # Named without asking: nothing offered, nothing elevated
             c.settings.cable_rename = 'wanted'
             renamed[0], quiet_answer[0] = False, v.DONE
@@ -2803,7 +2803,7 @@ class VoiceModuleTests(_Controlled):
         self.assertIn('Installing noise suppression…', shown)
         self.assertFalse(window.voice_controls.isHidden() or window.cable_section.isHidden())
         self.assertFalse(window.module_remove.isHidden())
-        self.assertTrue(window.module_status.isHidden())
+        self.assertEqual(window.module_status.text(), 'Noise suppression is installed.')
         self.assertEqual(self.told, [], 'nothing said from the tray: the page shows it')
 
         # Removing: off first, the engine stopped, VB-CABLE left as it is

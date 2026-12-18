@@ -279,12 +279,6 @@ class StatusLineTests(unittest.TestCase):
         self.assertEqual(voice.status_line(False, True, True, engine), 'Off.')
         self.assertEqual(voice.status_line(True, True, True, engine), 'Starting.')
 
-    def test_the_hint_names_the_microphone_as_windows_does(self):
-        self.assertEqual(voice.hint(True), 'In Discord and other apps, select Hanami Microphone as the microphone '
-                                           'and turn off their noise suppression.')
-        self.assertEqual(voice.hint(False), 'In Discord and other apps, select CABLE Output (VB-Audio Virtual Cable) '
-                                            'as the microphone and turn off their noise suppression.')
-
 
 class ModuleFolderTests(unittest.TestCase):
     """Where the engine is: the module's install folder (catalog.programs()), else this PC's build of
