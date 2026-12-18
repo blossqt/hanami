@@ -479,8 +479,6 @@ class SettingsWindow(QWidget):
         grid.addWidget(suitesettings.Segmented(self.level_buttons), 1, 1, Qt.AlignLeft)
         grid.setColumnStretch(2, 1)
         controls.addLayout(grid)
-        self.voice_hint = _label(voice.hint(False), suitesettings.SMALL, role='dim', wrap=True)
-        controls.addWidget(self.voice_hint)
         box.addWidget(self.voice_controls)
         # The module: its status and Install (not installed: on its own in the first section), or
         # Remove (installed by Hanami: in Setup, over VB-CABLE, as VB-CABLE's own row is)
@@ -624,7 +622,6 @@ class SettingsWindow(QWidget):
             button.setEnabled(cable.bundled and not busy)
         self.cable_problem.setText(problem)
         self.cable_problem.setVisible(bool(problem))
-        self.voice_hint.setText(voice.hint(cable.installed and cable.renamed))
 
     def show_voice(self, line: str, usable: bool) -> None:
         """The noise suppression's status line - and its switch, which turns it on only once there is

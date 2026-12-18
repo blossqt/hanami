@@ -244,12 +244,6 @@ def microphones() -> list:
     return [mic for mic in found if 'vb-audio' not in mic.name.lower()]
 
 
-def hint(renamed: bool) -> str:
-    """What other apps are to choose, under the switch."""
-    mic = MIC_NAME if renamed else 'CABLE Output (VB-Audio Virtual Cable)'
-    return f'In Discord and other apps, select {mic} as the microphone and turn off their noise suppression.'
-
-
 # --------------------------------------------------------------------------- the shared memory
 
 @dataclass(frozen=True)

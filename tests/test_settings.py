@@ -2376,11 +2376,8 @@ class NoisePageTests(unittest.TestCase):
     def test_renamed_devices(self):
         from hanami.voice import Cable
         w = self.window
-        w.show_cable(Cable(True, True))
-        self.assertIn('CABLE Output (VB-Audio Virtual Cable)', w.voice_hint.text())
         w.show_cable(Cable(True, True, renamed=True))
-        self.assertEqual(w.voice_hint.text(), 'In Discord and other apps, select Hanami Microphone as the microphone '
-                                              'and turn off their noise suppression.')
+        self.assertFalse(hasattr(w, 'voice_hint'), 'no line telling other apps what to pick (H, 2026-12-18)')
         self.assertTrue(w.cable_rename.isHidden())
         w.show_cable(Cable(True, True, rename=True))
         self.assertEqual(w.cable_status.text(), 'VB-CABLE is installed. Its devices were not renamed.')
@@ -2607,13 +2604,11 @@ class NoiseSuppressionTests(_Controlled):
             self.assertEqual(elevated, [])
             self.assertTrue(_wait(lambda: not window.cable_rename.isHidden()))
             self.assertEqual(window.cable_status.text(), 'VB-CABLE is installed. Its devices were not renamed.')
-            self.assertIn('CABLE Output (VB-Audio Virtual Cable)', window.voice_hint.text())
             renamed[0] = True
             window.cable_rename.click()
             self.assertTrue(_wait(lambda: not c._cable_busy and c.settings.cable_rename == 'done'))
             self.assertEqual(elevated, ['rename'])
             self.assertTrue(_wait(lambda: window.cable_rename.isHidden()))
-            self.assertTrue(_wait(lambda: 'select Hanami Microphone as' in window.voice_hint.text()))
             # Named without asking: nothing offered, nothing elevated
             c.settings.cable_rename = 'wanted'
             renamed[0], quiet_answer[0] = False, v.DONE
