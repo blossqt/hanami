@@ -1,6 +1,6 @@
 """Hanami's settings: starting with Windows, the edge panel (its edge, its tab, what is pinned to
 it), the suite's appearance (light or dark, its animations), keeping quiet for games,
-the sound-output hotkey, updates, and about Hanami.
+the sound-output hotkey, noise suppression, updates, and about Hanami.
 
 The appearance is the whole suite's: what is chosen here is kept for every suite app
 (suitetheme.set_mode, set_motion), and each one running takes it within seconds.
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
@@ -53,13 +53,18 @@ class SettingsWindow(QWidget):
     sensors_asked = Signal(str)                     # Hanami Sensors: '--install' (or update) or '--uninstall'
     brightness_changed = Signal(bool)               # the panel's brightness sliders: on or off
     buttons_changed = Signal(list)                  # the panel's buttons: names from panel.BUTTONS
+    voice_toggled = Signal(bool)                    # noise suppression: on or off
+    voice_mic_chosen = Signal(str, str)             # its microphone: the endpoint's id ('' for Windows' default), its name
+    voice_level_chosen = Signal(int)                # how much noise it takes out: 0 Maximum, 1 Balanced, 2 Light
+    voice_wanted = Signal()                         # every second while the page is in sight: its status, please
+    cable_asked = Signal(str)                       # VB-CABLE's setup: 'install' or 'remove'
     check_now = Signal()
     update_hanami_now = Signal()                    # put the newer Hanami in now, restarting it
     show_page = Signal(str)
     open_url = Signal(str)
 
     PAGES = [('gear', 'General'), ('sidebar', 'Edge panel'), ('palette', 'Appearance'), ('gamepad', 'Games'), ('speaker', 'Sound'),
-             ('scan', 'Screen text'), ('refresh', 'Updates'), ('info', 'About')]
+             ('mic', 'Noise suppression'), ('scan', 'Screen text'), ('refresh', 'Updates'), ('info', 'About')]
 
     def __init__(self, start_with: list[str], starts_with_windows: bool, updates: tuple[bool, bool, bool],
                  sound: tuple[bool, str] = (True, ''), panel_edge: str = 'right',
@@ -67,7 +72,8 @@ class SettingsWindow(QWidget):
                  panel_pages: list[str] | None = None, brightness_on: bool = True,
                  text: tuple[bool, str] = (True, ''), panel_buttons: list[str] | None = None,
                  window_sound: bool = True, panel_hidden: list[str] | None = None,
-                 apps: list[str] | None = None, panel_sensitivity: int | None = None):
+                 apps: list[str] | None = None, panel_sensitivity: int | None = None,
+                 voice: tuple[bool, str, int] = (False, '', 0)):
         super().__init__()
         # the apps it has ticks for: all, but for one shown only once it is on this PC
         self._apps = [app for app in SUITE if apps is None or app.name in apps]
@@ -80,13 +86,35 @@ class SettingsWindow(QWidget):
         made = [self._general(start_with, starts_with_windows),
                 self._edge_panel(panel_edge, tab, list(pinned or []), panel_pages, brightness_on,
                                  panel_buttons, panel_hidden or [], panel_sensitivity),
-                self._appearance(), self._games(), self._sound(*sound, window_sound), self._screen_text(*text),
+                self._appearance(), self._games(), self._sound(*sound, window_sound), self._noise(*voice),
+                self._screen_text(*text),
                 self._updates(*updates), self._about()]
         # Every page scrolls, as the other apps' do: one that didn't gave the window a least height
         # for each width, and Qt trimmed resizing drags to it.
         for (mark, title), widget in zip(self.PAGES, made):
             frame.add_widget(mark, title, self._scrolled(widget))
         theme.on_restyle(self._appearance_changed)
+        # The noise suppression's status, from the engine's memory, every second while its page is in sight
+        self._voice_page = self.pages.widget([title for _, title in self.PAGES].index('Noise suppression'))
+        self._voice_tick = QTimer(self, interval=1000)
+        self._voice_tick.timeout.connect(self._voice_ticked)
+        self.pages.currentChanged.connect(lambda _: self._voice_ticked())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._voice_tick.start()
+        self._voice_ticked()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._voice_tick.stop()
+
+    def voice_page_shown(self) -> bool:
+        return self.isVisible() and self.pages.currentWidget() is self._voice_page
+
+    def _voice_ticked(self) -> None:
+        if self.voice_page_shown():
+            self.voice_wanted.emit()
 
     def open_page(self, name: str) -> None:
         for index, (_, title) in enumerate(self.PAGES):
@@ -403,6 +431,137 @@ class SettingsWindow(QWidget):
         layout.addWidget(frame)
         layout.addStretch(1)
         return page
+
+    def _noise(self, on: bool, mic: str, level: int) -> QWidget:
+        page, layout = self._page('Noise suppression', '')
+        frame, box = _section('')
+        holder, self.voice_on = _switch('Noise suppression', '', on)
+        self.voice_on.toggled.connect(self.voice_toggled)
+        box.addWidget(holder)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(suitesettings.ITEMS)
+        self.voice_mic = QComboBox()
+        self.voice_mic.setMinimumWidth(320)
+        self.voice_mic.setCursor(Qt.PointingHandCursor)
+        self.voice_mic.setAccessibleName('Microphone')
+        self.voice_mic.addItem('Default microphone', ('', ''))
+        if mic:
+            self.voice_mic.addItem(mic, (mic, ''))  # its name once the microphones are listed (show_microphones)
+            self.voice_mic.setCurrentIndex(1)
+        self.voice_mic.currentIndexChanged.connect(self._voice_mic_edited)
+        grid.addWidget(_label('Microphone'), 0, 0)
+        grid.addWidget(self.voice_mic, 0, 1)
+        self.voice_levels = QButtonGroup(self)
+        self.level_buttons: list[QPushButton] = []
+        for index, title in enumerate(('Maximum', 'Balanced', 'Light')):
+            button = QPushButton(title)
+            button.setCheckable(True)
+            button.setChecked(index == (level if level in (0, 1, 2) else 0))
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _, i=index: self.voice_level_chosen.emit(i))
+            self.voice_levels.addButton(button)
+            self.level_buttons.append(button)
+        grid.addWidget(_label('Noise reduction'), 1, 0)
+        grid.addWidget(suitesettings.Segmented(self.level_buttons), 1, 1, Qt.AlignLeft)
+        grid.setColumnStretch(2, 1)
+        box.addLayout(grid)
+        self.voice_status = _label('', wrap=True)
+        box.addWidget(self.voice_status)
+        box.addWidget(_label('In Discord and other apps, select CABLE Output (VB-Audio Virtual Cable) as the '
+                             'microphone and turn off their noise suppression.', suitesettings.SMALL, role='dim',
+                             wrap=True))
+        layout.addWidget(frame)
+        frame, box = _section('Virtual microphone')
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.cable_status = _label('', wrap=True)
+        row.addWidget(self.cable_status, 1)
+        self.cable_install = QPushButton('Install VB-CABLE')
+        self.cable_install.clicked.connect(lambda: self.cable_asked.emit('install'))
+        self.cable_remove = QPushButton('Remove VB-CABLE')
+        self.cable_remove.clicked.connect(lambda: self.cable_asked.emit('remove'))
+        for button in (self.cable_install, self.cable_remove):
+            button.setCursor(Qt.PointingHandCursor)
+            button.hide()                           # until VB-CABLE's state is known (show_cable)
+            row.addWidget(button)
+        box.addLayout(row)
+        self.cable_problem = _label('', suitesettings.SMALL, role='error', wrap=True)
+        self.cable_problem.hide()
+        box.addWidget(self.cable_problem)
+        # VB-CABLE's licence: its origin, and that it is donationware (vb-audio.com/Services/licensing.htm)
+        self.cable_credit = _label('', suitesettings.SMALL, role='dim', wrap=True)
+        self.cable_credit.setTextFormat(Qt.RichText)
+        self.cable_credit.setOpenExternalLinks(True)
+        self._show_cable_credit()
+        box.addWidget(self.cable_credit)
+        layout.addWidget(frame)
+
+        layout.addStretch(1)
+        return page
+
+    def _voice_mic_edited(self, *_) -> None:
+        if self.voice_mic.signalsBlocked():
+            return
+        mic_id, name = self.voice_mic.currentData() or ('', '')
+        self.voice_mic_chosen.emit(mic_id, name)
+
+    def show_microphones(self, mics: list, chosen: tuple[str, str]) -> None:
+        """The microphones plugged in now (audio.Output), with the one chosen ((id, name); ('', '')
+        for Windows' default) - one chosen but not plugged in is still there."""
+        combo, (chosen_id, chosen_name) = self.voice_mic, chosen
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem('Default microphone', ('', ''))
+        for mic in mics:
+            combo.addItem(mic.name, (mic.id, mic.name))
+        if chosen_id and chosen_id not in {mic.id for mic in mics}:
+            combo.addItem(f'{chosen_name or chosen_id} (not connected)', (chosen_id, chosen_name))
+        combo.setCurrentIndex(next((i for i in range(combo.count()) if combo.itemData(i)[0] == chosen_id), 0))
+        combo.blockSignals(False)
+
+    def show_cable(self, cable, busy: str = '', problem: str = '') -> None:
+        """VB-CABLE as it is (voice.Cable): installed or not, carried by this Hanami or not, waiting
+        for a restart of Windows - and, while its setup runs, that (busy); what went wrong, if it did."""
+        install, remove = self.cable_install, self.cable_remove
+        waiting = bool(cable.pending)
+        install.setVisible(not cable.installed and not waiting)
+        remove.setVisible(cable.installed and not waiting)
+        if busy:
+            text = busy
+        elif cable.pending == 'install':
+            text = 'Restart Windows to finish installing VB-CABLE.'
+        elif cable.pending == 'remove':
+            text = 'Restart Windows to finish removing VB-CABLE.'
+        elif cable.installed:
+            text = 'VB-CABLE is installed.'
+        elif not cable.bundled:
+            text = 'Not in this build of Hanami.'
+        else:
+            text = 'VB-CABLE is not installed.'
+        self.cable_status.setText(text)
+        install.setEnabled(cable.bundled and not busy)
+        remove.setEnabled(cable.bundled and not busy)
+        self.cable_problem.setText(problem)
+        self.cable_problem.setVisible(bool(problem))
+
+    def show_voice(self, line: str, usable: bool) -> None:
+        """The noise suppression's status line - and its switch, which turns it on only once there is
+        VB-CABLE to send it to and an engine in this build (usable). It can always be turned off."""
+        self.voice_status.setText(line)
+        self.voice_on.setEnabled(usable or self.voice_on.isChecked())
+
+    def set_voice_on(self, on: bool) -> None:
+        """Turned on or off elsewhere (off as VB-CABLE is removed): the switch shows it."""
+        self.voice_on.blockSignals(True)
+        self.voice_on.setChecked(on)
+        self.voice_on.blockSignals(False)
+
+    def _show_cable_credit(self) -> None:
+        link = f'style="color:{theme.ink()}; text-decoration:none"'
+        self.cable_credit.setText(f'VB-CABLE by VB-Audio Software (<a href="https://www.vb-cable.com" {link}>'
+                                  f'www.vb-cable.com</a>) is donationware. Donations are welcome.')
 
     def _screen_text(self, on: bool, hotkey: str) -> QWidget:
         page, layout = self._page('Screen text', '')
@@ -789,6 +948,7 @@ class SettingsWindow(QWidget):
             for line in self.findChildren(QLabel, 'about'):
                 _indent(line)
             self._show_credit()
+            self._show_cable_credit()
             self.nav.update()
         except RuntimeError:                                # the window has gone
             pass

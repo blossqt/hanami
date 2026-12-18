@@ -16,7 +16,8 @@ from pathlib import Path
 
 WORK = Path(tempfile.mkdtemp(prefix='hanami-settings-'))
 os.environ.update(QT_QPA_PLATFORM='offscreen', HANAMI_SETTINGS=str(WORK / 'hanami.ini'), HANAMI_FEEL_LOG=str(WORK / 'feel.log'),
-                  HANAMI_INSTANCE='hanami-settings-test', HANAMI_PIPE='hanami-tray-settings-test')
+                  HANAMI_INSTANCE='hanami-settings-test', HANAMI_PIPE='hanami-tray-settings-test',
+                  HANAMI_VOICE_MEMORY=f'Local\\HanamiVoiceSettingsTest-{os.getpid()}')
 os.environ.pop('HANAMI_DEV', None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
@@ -2223,6 +2224,255 @@ class FullScreenTests(unittest.TestCase):
 
     def test_window_with_a_title_bar_is_not(self):
         self.assertFalse(self.check(False, 0x14CF0000))
+
+
+
+def _wait(test, seconds=10.0):
+    """Wait, turning Qt's events, until test() is true - whether it became so."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        qt.processEvents()
+        if test():
+            return True
+        time.sleep(0.02)
+    return bool(test())
+
+
+class NoisePageTests(unittest.TestCase):
+    """Settings > Noise suppression, on its own: no engine, no VB-CABLE."""
+
+    def setUp(self):
+        self.window = SettingsWindow([], False, (True, True, False), voice=(False, '', 1))
+
+    def tearDown(self):
+        self.window.close()
+
+    def test_it_follows_sound_and_opens(self):
+        titles = [title for _, title in SettingsWindow.PAGES]
+        self.assertEqual(titles[titles.index('Sound') + 1], 'Noise suppression')
+        self.assertEqual(dict((t, m) for m, t in SettingsWindow.PAGES)['Noise suppression'], 'mic')
+        self.assertEqual(self.window.pages.count(), len(SettingsWindow.PAGES), 'a page for each name')
+        self.window.open_page('Noise suppression')
+        self.assertEqual(self.window.pages.currentIndex(), titles.index('Noise suppression'))
+        self.assertIs(self.window.pages.currentWidget(), self.window._voice_page)
+        from PySide6.QtWidgets import QLabel
+        heads = [w.text() for w in self.window._voice_page.findChildren(QLabel) if w.objectName() == 'section_title']
+        self.assertEqual(heads, ['Virtual microphone'])
+
+    def test_controls_say_what_was_chosen(self):
+        from hanami import audio
+        w, said = self.window, []
+        w.voice_toggled.connect(lambda on: said.append(('on', on)))
+        w.voice_mic_chosen.connect(lambda i, n: said.append(('mic', i, n)))
+        w.voice_level_chosen.connect(lambda level: said.append(('level', level)))
+        w.cable_asked.connect(lambda action: said.append(('cable', action)))
+        self.assertEqual([b.text() for b in w.level_buttons], ['Maximum', 'Balanced', 'Light'])
+        self.assertTrue(w.level_buttons[1].isChecked(), 'as stored')
+        w.show_microphones([audio.Output('{a}', 'Wireless Mic Rx'), audio.Output('{b}', 'Headset Microphone')],
+                           ('{gone}', 'USB Mic'))
+        self.assertEqual([w.voice_mic.itemText(i) for i in range(w.voice_mic.count())],
+                         ['Default microphone', 'Wireless Mic Rx', 'Headset Microphone', 'USB Mic (not connected)'])
+        self.assertEqual(w.voice_mic.currentIndex(), 3)
+        self.assertEqual(said, [], 'nothing said while it is filled in')
+        w.voice_mic.setCurrentIndex(1)
+        w.level_buttons[2].click()
+        w.show_voice('Off.', True)
+        w.voice_on.click()
+        self.assertEqual(said, [('mic', '{a}', 'Wireless Mic Rx'), ('level', 2), ('on', True)])
+        w.show_cable(hanami.voice.Cable(False, True))
+        w.cable_install.click()
+        w.show_cable(hanami.voice.Cable(True, True))
+        w.cable_remove.click()
+        self.assertEqual(said[-2:], [('cable', 'install'), ('cable', 'remove')])
+
+    def test_buttons_and_status_follow_vb_cable(self):
+        from hanami.voice import Cable
+        w = self.window
+        shown = lambda: (w.cable_status.text(), not w.cable_install.isHidden(), w.cable_install.isEnabled(),
+                         not w.cable_remove.isHidden())
+        w.show_cable(Cable(False, True))
+        self.assertEqual(shown(), ('VB-CABLE is not installed.', True, True, False))
+        self.assertEqual(w.cable_install.text(), 'Install VB-CABLE')
+        w.show_cable(Cable(False, True), busy='Installing VB-CABLE.')
+        self.assertEqual(shown(), ('Installing VB-CABLE.', True, False, False))
+        w.show_cable(Cable(False, True, 'install'))
+        self.assertEqual(shown(), ('Restart Windows to finish installing VB-CABLE.', False, True, False))
+        w.show_cable(Cable(True, True))
+        self.assertEqual(shown(), ('VB-CABLE is installed.', False, True, True))
+        self.assertEqual(w.cable_remove.text(), 'Remove VB-CABLE')
+        w.show_cable(Cable(True, True, 'remove'))
+        self.assertEqual(shown()[0], 'Restart Windows to finish removing VB-CABLE.')
+        w.show_cable(Cable(False, False))
+        self.assertEqual(shown(), ('Not in this build of Hanami.', True, False, False))
+        self.assertTrue(w.cable_problem.isHidden(), 'hidden until there is a problem')
+        w.show_cable(Cable(False, True), problem='The VB-CABLE setup failed (code 3).')
+        self.assertFalse(w.cable_problem.isHidden())
+        self.assertIn('vb-cable.com', w.cable_credit.text())
+        self.assertIn('donationware', w.cable_credit.text())
+
+    def test_the_switch_waits_for_vb_cable(self):
+        w = self.window
+        w.show_voice('VB-CABLE is not installed.', False)
+        self.assertFalse(w.voice_on.isEnabled())
+        self.assertEqual(w.voice_status.text(), 'VB-CABLE is not installed.')
+        w.show_voice('Off.', True)
+        self.assertTrue(w.voice_on.isEnabled())
+        w.voice_on.setChecked(True)
+        w.show_voice('VB-CABLE is not installed.', False)
+        self.assertTrue(w.voice_on.isEnabled(), 'on, it can still be turned off')
+
+    def test_it_asks_for_its_status_each_second_while_in_sight(self):
+        w, asked = self.window, []
+        w.voice_wanted.connect(lambda: asked.append(1))
+        w.show()
+        w.open_page('Noise suppression')
+        self.assertTrue(_wait(lambda: len(asked) >= 2, 3))
+        w.open_page('Sound')
+        count = len(asked)
+        _wait(lambda: False, 1.3)
+        self.assertEqual(len(asked), count, 'not while another page is in sight')
+        w.hide()
+        self.assertFalse(w._voice_tick.isActive())
+
+
+class NoiseSuppressionTests(_Controlled):
+    """The Controller with an engine of the test's own (fake_voice_engine.py), under a memory name
+    of the test's own: no microphone is opened and VB-CABLE's setup is never run."""
+
+    FAKE = [getattr(sys, '_base_executable', sys.executable) or sys.executable, '-I',
+            str(Path(__file__).resolve().parent / 'fake_voice_engine.py')]
+
+    def setUp(self):
+        super().setUp()
+        import uuid
+        self.controller.voice = hanami.voice.Engine(command=self.FAKE,
+                                                    memory=f'Local\\HanamiVoiceSettingsTest-{uuid.uuid4().hex[:10]}')
+        self.controller._cable_present = True              # (as if looked at)
+
+    def tearDown(self):
+        self.controller.voice.stop(wait=1)
+        s = self.controller.settings
+        s.voice_on = False
+        s.set_voice_mic('', '')
+        s.voice_level = 0
+        s.cable_pending = ''
+        if self.controller.settings_window is not None:
+            self.controller.settings_window.close()
+        super().tearDown()
+
+    def test_switching_on_and_off_starts_and_stops_the_engine(self):
+        from unittest import mock
+        c = self.controller
+        with mock.patch.object(hanami.voice, 'cable_installed', lambda: True), \
+                mock.patch.object(hanami.voice, 'microphones', lambda: []):
+            c.show_settings('Noise suppression')
+            window = c.settings_window
+            self.assertTrue(_wait(lambda: window.voice_status.text() == 'Off.'), window.voice_status.text())
+            self.assertTrue(window.voice_on.isEnabled())
+            window.voice_on.click()
+            self.assertTrue(c.settings.voice_on, 'voice/on')
+            self.assertTrue(c.voice.alive())
+            self.assertTrue(c._voice_watch.isActive(), 'watched every 2 s')
+            self.assertTrue(_wait(lambda: (c._voice_wanted(), window.voice_status.text())[1]
+                                  == 'Active. Fake Mic. Delay 30 ms.'), window.voice_status.text())
+            window.level_buttons[1].click()
+            self.assertEqual((c.settings.voice_level, c.voice.status().level), (1, 1), 'voice/level, live')
+            window.show_microphones([hanami.audio.Output('{m}', 'Wireless Mic Rx')], ('', ''))
+            seq = c.voice.status().seq
+            window.voice_mic.setCurrentIndex(1)
+            self.assertEqual(c.settings.voice_mic, ('{m}', 'Wireless Mic Rx'), 'voice/mic')
+            self.assertEqual((c.voice.status().mic_id, c.voice.status().seq), ('{m}', seq + 2))
+            self.assertTrue(_wait(lambda: c.voice.status().mic_name == 'Mic {m}'), 'the engine took it')
+            window.voice_on.click()
+            self.assertFalse(c.settings.voice_on)
+            self.assertFalse(c.voice.alive())
+            self.assertEqual(c.voice.status().state, hanami.voice.STOPPED)
+            self.assertFalse(c._voice_watch.isActive())
+
+    def test_on_at_start_it_starts_once_hanami_is_up(self):
+        from unittest import mock
+        self.controller.hotkeys.clear()
+        self.controller._server.close()
+        settings = hanami.Settings()
+        settings.voice_on, settings.voice_level = True, 2
+        settings.set_voice_mic('{x}', 'Wireless Mic Rx')
+        settings.sync()
+        engine = hanami.voice.Engine(command=self.FAKE, memory=self.controller.voice.memory)
+        with mock.patch.object(hanami.voice, 'Engine', lambda: engine), mock.patch.object(hanami, 'VOICE_AFTER', 200):
+            controller = hanami.Controller(startup=True)
+        try:
+            self.assertFalse(engine.alive(), 'not at once')
+            self.assertTrue(_wait(engine.alive, 5))
+            self.assertTrue(_wait(lambda: engine.status().state == hanami.voice.RUNNING))
+            self.assertEqual((engine.status().level, engine.status().mic_id), (2, '{x}'))
+            with mock.patch.object(hanami.QApplication, 'quit'):
+                controller.quit()
+            self.assertFalse(engine.alive(), 'stopped as Hanami quits')
+            self.assertEqual(engine.status().state, hanami.voice.STOPPED)
+            self.assertEqual(controller.voice.watch(), '')
+            controller._watch_voice()
+            self.assertFalse(engine.alive(), 'never started again while Hanami quits')
+        finally:
+            engine.stop(wait=1)
+            controller.hotkeys.clear()
+            controller._server.close()
+
+    def test_a_game_changes_nothing(self):
+        c = self.controller
+        c.settings.voice_on = True
+        c._voice_start()
+        self.assertTrue(c.voice.alive())
+        c._game_changed(True)
+        c._watch_voice()
+        self.assertTrue(c.voice.alive())
+        c._game_changed(False)
+
+    def test_vb_cable_setup(self):
+        from unittest import mock
+        c = self.controller
+        answers = []
+        with mock.patch.object(hanami.voice, 'run_setup', lambda action: answers.pop(0)), \
+                mock.patch.object(hanami.voice, 'cable_installed', lambda: False), \
+                mock.patch.object(hanami.voice, 'cable_bundled', lambda folder=None: True), \
+                mock.patch.object(hanami.voice, 'microphones', lambda: []):
+            c.show_settings('Noise suppression')
+            window = c.settings_window
+            self.assertTrue(_wait(lambda: window.cable_status.text() == 'VB-CABLE is not installed.'))
+            self.assertTrue(_wait(lambda: window.voice_status.text() == 'VB-CABLE is not installed.'))
+            self.assertFalse(window.voice_on.isEnabled(), 'nothing to send it to')
+            answers.append('')                                      # Windows' question refused
+            window.cable_install.click()
+            self.assertTrue(_wait(lambda: not c._cable_busy))
+            self.assertEqual(c.settings.cable_pending, '')
+            self.assertTrue(_wait(lambda: window.cable_status.text() == 'VB-CABLE is not installed.'))
+            answers.append('The VB-CABLE setup failed (code 3).')
+            window.cable_install.click()
+            self.assertTrue(_wait(lambda: not window.cable_problem.isHidden()))
+            self.assertEqual(window.cable_problem.text(), 'The VB-CABLE setup failed (code 3).')
+            answers.append(hanami.voice.RESTART_INSTALL)
+            window.cable_install.click()
+            self.assertTrue(_wait(lambda: window.cable_status.text() == hanami.voice.RESTART_INSTALL))
+            self.assertEqual(c.settings.cable_pending, 'install', 'kept until Windows restarts')
+            self.assertTrue(window.cable_install.isHidden() and window.cable_remove.isHidden())
+            self.assertIn(('Hanami', hanami.voice.RESTART_INSTALL), self.told)
+
+    def test_removing_vb_cable_turns_it_off(self):
+        from unittest import mock
+        c = self.controller
+        c.settings.voice_on = True
+        c._voice_start()
+        with mock.patch.object(hanami.voice, 'run_setup', lambda action: hanami.voice.RESTART_REMOVE), \
+                mock.patch.object(hanami.voice, 'cable_installed', lambda: True), \
+                mock.patch.object(hanami.voice, 'cable_bundled', lambda folder=None: True), \
+                mock.patch.object(hanami.voice, 'microphones', lambda: []):
+            c.show_settings('Noise suppression')
+            window = c.settings_window
+            self.assertTrue(_wait(lambda: not window.cable_remove.isHidden()))
+            window.cable_remove.click()
+            self.assertFalse(c.settings.voice_on)
+            self.assertFalse(c.voice.alive())
+            self.assertFalse(window.voice_on.isChecked())
+            self.assertTrue(_wait(lambda: window.cable_status.text() == hanami.voice.RESTART_REMOVE))
 
 
 if __name__ == '__main__':
