@@ -26,4 +26,11 @@ The small service that reads the processor's temperature carries these, unchange
 The MPL-2.0 components' source is at the addresses above; Hanami changes none of them. It reads
 the temperature through PawnIO (https://pawnio.eu), which is installed separately.
 
+## Noise suppression
+
+Noise suppression is a module Hanami downloads when asked to, from Settings > Noise suppression:
+HanamiVoice (https://github.com/blossqt/hanami-voice), with the FastEnhancer noise model and the
+VB-CABLE driver pack by VB-Audio Software (www.vb-cable.com, donationware). It is not part of
+Hanami's own download, and carries its own notices.
+
 The apps Hanami installs carry their own notices.

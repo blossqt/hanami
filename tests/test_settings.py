@@ -7,6 +7,7 @@ its tray link), never the real ones, and starts no app: what it would start is
 written down instead.
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -16,7 +17,8 @@ from pathlib import Path
 
 WORK = Path(tempfile.mkdtemp(prefix='hanami-settings-'))
 os.environ.update(QT_QPA_PLATFORM='offscreen', HANAMI_SETTINGS=str(WORK / 'hanami.ini'), HANAMI_FEEL_LOG=str(WORK / 'feel.log'),
-                  HANAMI_INSTANCE='hanami-settings-test', HANAMI_PIPE='hanami-tray-settings-test')
+                  HANAMI_INSTANCE='hanami-settings-test', HANAMI_PIPE='hanami-tray-settings-test',
+                  HANAMI_VOICE_MEMORY=f'Local\\HanamiVoiceSettingsTest-{os.getpid()}')
 os.environ.pop('HANAMI_DEV', None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
@@ -34,6 +36,18 @@ SIGN_IN = {'on': False}
 hanami.win32.starts_with_windows = lambda: SIGN_IN['on']
 hanami.win32.set_start_with_windows = lambda on: SIGN_IN.update(on=on)
 hanami.win32.refresh_start_with_windows = lambda: None
+
+# The noise suppression module: none where Hanami looks for this PC's build of it (Documents\HanamiVoice\
+# dist), so a test sees it installed only where it says. VB-CABLE's helper stood in for in every test:
+# it would run as administrator (run_helper) or rename the real devices (rename_cable); a test that
+# needs an answer stands in its own.
+import dataclasses  # noqa: E402
+_voice_module = dataclasses.replace(hanami.catalog.VOICE, dev_build=WORK / 'no-module' / 'HanamiVoice.exe')
+hanami.catalog.VOICE = _voice_module
+hanami.catalog.MODULES = (_voice_module,)
+hanami.catalog.MODULE_BY_NAME[_voice_module.name] = _voice_module
+hanami.voice.run_helper = lambda action, exe=None: hanami.voice.NOT_STARTED
+hanami.voice.rename_cable = lambda exe=None: hanami.voice.NOT_STARTED
 
 
 class StartWithTests(unittest.TestCase):
@@ -745,7 +759,8 @@ class CheckOneAppTests(_Controlled):
             self.controller._auto_update()
         self.assertNotIn('Grabbit', installed)
         self.assertNotIn('Homework Hub', installed)
-        self.assertEqual(installed, [n for n in names if n not in ('Grabbit', 'Homework Hub')])
+        self.assertEqual([n for n in installed if n in names], [n for n in names if n not in ('Grabbit', 'Homework Hub')])
+        self.assertIn('HanamiVoice', installed, 'the noise suppression module, updated as Hanami is')
 
     def test_homework_hub_not_the_newest_release_is_offered_it(self):
         from hanami import releases
@@ -2223,6 +2238,655 @@ class FullScreenTests(unittest.TestCase):
 
     def test_window_with_a_title_bar_is_not(self):
         self.assertFalse(self.check(False, 0x14CF0000))
+
+
+
+def _wait(test, seconds=10.0):
+    """Wait, turning Qt's events, until test() is true - whether it became so."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        qt.processEvents()
+        if test():
+            return True
+        time.sleep(0.02)
+    return bool(test())
+
+
+class NoisePageTests(unittest.TestCase):
+    """Settings > Noise suppression, on its own: no engine, no VB-CABLE, the module installed or not
+    as each test says."""
+
+    def setUp(self):
+        self.window = SettingsWindow([], False, (True, True, False), voice=(False, '', 1))
+        self.window.show_module(True, removable=True)
+
+    def tearDown(self):
+        self.window.close()
+
+    def test_it_follows_sound_and_opens(self):
+        titles = [title for _, title in SettingsWindow.PAGES]
+        self.assertEqual(titles[titles.index('Sound') + 1], 'Noise suppression')
+        self.assertEqual(dict((t, m) for m, t in SettingsWindow.PAGES)['Noise suppression'], 'mic')
+        self.assertEqual(self.window.pages.count(), len(SettingsWindow.PAGES), 'a page for each name')
+        self.window.open_page('Noise suppression')
+        self.assertEqual(self.window.pages.currentIndex(), titles.index('Noise suppression'))
+        self.assertIs(self.window.pages.currentWidget(), self.window._voice_page)
+        from PySide6.QtWidgets import QLabel
+        heads = [w.text() for w in self.window._voice_page.findChildren(QLabel) if w.objectName() == 'section_title']
+        self.assertEqual(heads, ['Virtual microphone'], 'the untitled section with the switch first, then this')
+
+    def test_not_installed_it_is_only_its_status_and_install(self):
+        w, said = self.window, []
+        w.voice_module_asked.connect(said.append)
+        w.show_module(False)
+        self.assertTrue(w.voice_controls.isHidden() and w.cable_section.isHidden(), 'nothing else')
+        self.assertEqual(w.module_status.text(), 'Noise suppression is not installed.')
+        self.assertFalse(w.module_install.isHidden())
+        self.assertEqual(w.module_install.text(), 'Install')
+        self.assertTrue(w.module_remove.isHidden() and w.module_progress.isHidden() and w.module_problem.isHidden())
+        w.module_install.click()
+        self.assertEqual(said, ['install'])
+        w.show_module(False, 'Downloading noise suppression…  2 of 5 MB', 0.4)
+        self.assertEqual(w.module_status.text(), 'Downloading noise suppression…  2 of 5 MB')
+        self.assertTrue(w.module_install.isHidden(), 'not twice')
+        self.assertFalse(w.module_progress.isHidden())
+        self.assertEqual((w.module_progress.maximum(), w.module_progress.value()), (1000, 400))
+        w.show_module(False, 'Verifying noise suppression…')
+        self.assertEqual(w.module_progress.maximum(), 0, 'no fraction: busy')
+        w.show_module(False, problem='GitHub could not be reached. Check the internet connection.')
+        self.assertFalse(w.module_install.isHidden(), 'it can be tried again')
+        self.assertEqual(w.module_problem.text(), 'GitHub could not be reached. Check the internet connection.')
+        self.assertFalse(w.module_problem.isHidden())
+
+    def test_installed_it_is_the_page_and_remove(self):
+        w, said = self.window, []
+        w.voice_module_asked.connect(said.append)
+        self.assertFalse(w.voice_controls.isHidden() or w.cable_section.isHidden())
+        self.assertTrue(w.module_status.isHidden() and w.module_install.isHidden())
+        self.assertFalse(w.module_remove.isHidden())
+        self.assertEqual(w.module_remove.text(), 'Remove noise suppression')
+        w.module_remove.click()
+        self.assertEqual(said, ['remove'])
+        w.show_module(True, removable=False)
+        self.assertTrue(w.module_remove.isHidden(), 'a build of its own on this PC is not removed from here')
+        w.show_module(True, removable=True, cable_busy=True)
+        self.assertFalse(w.module_remove.isEnabled(), 'not while VB-CABLE\'s helper runs')
+        w.show_module(True, 'Removing noise suppression…', removable=True)
+        self.assertEqual(w.module_status.text(), 'Removing noise suppression…')
+        self.assertTrue(w.module_remove.isHidden())
+
+    def test_controls_say_what_was_chosen(self):
+        from hanami import audio
+        w, said = self.window, []
+        w.voice_toggled.connect(lambda on: said.append(('on', on)))
+        w.voice_mic_chosen.connect(lambda i, n: said.append(('mic', i, n)))
+        w.voice_level_chosen.connect(lambda level: said.append(('level', level)))
+        w.cable_asked.connect(lambda action: said.append(('cable', action)))
+        self.assertEqual([b.text() for b in w.level_buttons], ['Maximum', 'Balanced', 'Light'])
+        self.assertTrue(w.level_buttons[1].isChecked(), 'as stored')
+        w.show_microphones([audio.Output('{a}', 'Wireless Mic Rx'), audio.Output('{b}', 'Headset Microphone')],
+                           ('{gone}', 'USB Mic'))
+        self.assertEqual([w.voice_mic.itemText(i) for i in range(w.voice_mic.count())],
+                         ['Default microphone', 'Wireless Mic Rx', 'Headset Microphone', 'USB Mic (not connected)'])
+        self.assertEqual(w.voice_mic.currentIndex(), 3)
+        self.assertEqual(said, [], 'nothing said while it is filled in')
+        w.voice_mic.setCurrentIndex(1)
+        w.level_buttons[2].click()
+        w.show_voice('Off.', True)
+        w.voice_on.click()
+        self.assertEqual(said, [('mic', '{a}', 'Wireless Mic Rx'), ('level', 2), ('on', True)])
+        w.show_cable(hanami.voice.Cable(False, True))
+        w.cable_install.click()
+        w.show_cable(hanami.voice.Cable(True, True, rename=True))
+        w.cable_rename.click()
+        w.cable_remove.click()
+        self.assertEqual(said[-3:], [('cable', 'install'), ('cable', 'rename'), ('cable', 'remove')])
+
+    def test_buttons_and_status_follow_vb_cable(self):
+        from hanami.voice import Cable
+        w = self.window
+        shown = lambda: (w.cable_status.text(), not w.cable_install.isHidden(), w.cable_install.isEnabled(),
+                         not w.cable_remove.isHidden())
+        w.show_cable(Cable(False, True))
+        self.assertEqual(shown(), ('VB-CABLE is not installed.', True, True, False))
+        self.assertEqual(w.cable_install.text(), 'Install VB-CABLE')
+        w.show_cable(Cable(False, True), busy='Installing VB-CABLE.')
+        self.assertEqual(shown(), ('Installing VB-CABLE.', True, False, False))
+        w.show_cable(Cable(False, True, 'install'))
+        self.assertEqual(shown(), ('Restart Windows to finish installing VB-CABLE.', False, True, False))
+        w.show_cable(Cable(True, True))
+        self.assertEqual(shown(), ('VB-CABLE is installed.', False, True, True))
+        self.assertEqual(w.cable_remove.text(), 'Remove VB-CABLE')
+        self.assertTrue(w.cable_rename.isHidden())
+        w.show_cable(Cable(True, True, 'remove'))
+        self.assertEqual(shown()[0], 'Restart Windows to finish removing VB-CABLE.')
+        w.show_cable(Cable(False, False))
+        self.assertEqual(shown(), ('VB-CABLE is not included in this build of noise suppression.', True, False, False))
+        self.assertTrue(w.cable_problem.isHidden(), 'hidden until there is a problem')
+        w.show_cable(Cable(False, True), problem='The VB-CABLE setup failed.')
+        self.assertFalse(w.cable_problem.isHidden())
+        self.assertIn('vb-cable.com', w.cable_credit.text())
+        self.assertIn('donationware', w.cable_credit.text())
+
+    def test_renamed_devices(self):
+        from hanami.voice import Cable
+        w = self.window
+        w.show_cable(Cable(True, True))
+        self.assertIn('CABLE Output (VB-Audio Virtual Cable)', w.voice_hint.text())
+        w.show_cable(Cable(True, True, renamed=True))
+        self.assertEqual(w.voice_hint.text(), 'In Discord and other apps, select Hanami Microphone as the microphone '
+                                              'and turn off their noise suppression.')
+        self.assertTrue(w.cable_rename.isHidden())
+        w.show_cable(Cable(True, True, rename=True))
+        self.assertEqual(w.cable_status.text(), 'VB-CABLE is installed. Its devices were not renamed.')
+        self.assertFalse(w.cable_rename.isHidden())
+        self.assertEqual(w.cable_rename.text(), 'Rename VB-CABLE devices')
+        w.show_cable(Cable(True, True, rename=True), busy='Renaming the VB-CABLE devices.')
+        self.assertFalse(w.cable_rename.isEnabled())
+
+    def test_the_switch_waits_for_vb_cable(self):
+        w = self.window
+        w.show_voice('VB-CABLE is not installed.', False)
+        self.assertFalse(w.voice_on.isEnabled())
+        self.assertEqual(w.voice_status.text(), 'VB-CABLE is not installed.')
+        w.show_voice('Off.', True)
+        self.assertTrue(w.voice_on.isEnabled())
+        w.voice_on.setChecked(True)
+        w.show_voice('VB-CABLE is not installed.', False)
+        self.assertTrue(w.voice_on.isEnabled(), 'on, it can still be turned off')
+
+    def test_it_asks_for_its_status_each_second_while_in_sight(self):
+        w, asked = self.window, []
+        w.voice_wanted.connect(lambda: asked.append(1))
+        w.show()
+        w.open_page('Noise suppression')
+        self.assertTrue(_wait(lambda: len(asked) >= 2, 3))
+        w.open_page('Sound')
+        count = len(asked)
+        _wait(lambda: False, 1.3)
+        self.assertEqual(len(asked), count, 'not while another page is in sight')
+        w.hide()
+        self.assertFalse(w._voice_tick.isActive())
+
+
+class NoiseSuppressionTests(_Controlled):
+    """The Controller with an engine of the test's own (fake_voice_engine.py), under a memory name
+    of the test's own, the module as if installed: no microphone is opened, and VB-CABLE's helper is
+    never run (each test stands in its answers)."""
+
+    FAKE = [getattr(sys, '_base_executable', sys.executable) or sys.executable, '-I',
+            str(Path(__file__).resolve().parent / 'fake_voice_engine.py')]
+
+    def setUp(self):
+        from unittest import mock
+        self._installed = mock.patch.object(hanami.voice, 'installed', lambda: True)
+        self._installed.start()
+        super().setUp()
+        import uuid
+        self.controller.voice = hanami.voice.Engine(command=self.FAKE,
+                                                    memory=f'Local\\HanamiVoiceSettingsTest-{uuid.uuid4().hex[:10]}')
+        self.controller._cable_present = True              # (as if looked at)
+
+    def tearDown(self):
+        self.controller.voice.stop(wait=1)
+        s = self.controller.settings
+        s.voice_on = False
+        s.set_voice_mic('', '')
+        s.voice_level = 0
+        s.cable_pending = ''
+        s.cable_rename = ''
+        if self.controller.settings_window is not None:
+            self.controller.settings_window.close()
+        super().tearDown()
+        self._installed.stop()
+
+    def test_switching_on_and_off_starts_and_stops_the_engine(self):
+        from unittest import mock
+        c = self.controller
+        with mock.patch.object(hanami.voice, 'cable_state', lambda: (True, False)), \
+                mock.patch.object(hanami.voice, 'microphones', lambda: []):
+            c.show_settings('Noise suppression')
+            window = c.settings_window
+            self.assertTrue(_wait(lambda: window.voice_status.text() == 'Off.'), window.voice_status.text())
+            self.assertTrue(window.voice_on.isEnabled())
+            window.voice_on.click()
+            self.assertTrue(c.settings.voice_on, 'voice/on')
+            self.assertTrue(c.voice.alive())
+            self.assertTrue(c._voice_watch.isActive(), 'watched every 2 s')
+            self.assertTrue(_wait(lambda: (c._voice_wanted(), window.voice_status.text())[1]
+                                  == 'Active. Fake Mic. Delay 30 ms.'), window.voice_status.text())
+            window.level_buttons[1].click()
+            self.assertEqual((c.settings.voice_level, c.voice.status().level), (1, 1), 'voice/level, live')
+            window.show_microphones([hanami.audio.Output('{m}', 'Wireless Mic Rx')], ('', ''))
+            seq = c.voice.status().seq
+            window.voice_mic.setCurrentIndex(1)
+            self.assertEqual(c.settings.voice_mic, ('{m}', 'Wireless Mic Rx'), 'voice/mic')
+            self.assertEqual((c.voice.status().mic_id, c.voice.status().seq), ('{m}', seq + 2))
+            self.assertTrue(_wait(lambda: c.voice.status().mic_name == 'Mic {m}'), 'the engine took it')
+            window.voice_on.click()
+            self.assertFalse(c.settings.voice_on)
+            self.assertFalse(c.voice.alive())
+            self.assertEqual(c.voice.status().state, hanami.voice.STOPPED)
+            self.assertFalse(c._voice_watch.isActive())
+
+    def test_on_at_start_it_starts_once_hanami_is_up(self):
+        from unittest import mock
+        self.controller.hotkeys.clear()
+        self.controller._server.close()
+        settings = hanami.Settings()
+        settings.voice_on, settings.voice_level = True, 2
+        settings.set_voice_mic('{x}', 'Wireless Mic Rx')
+        settings.sync()
+        engine = hanami.voice.Engine(command=self.FAKE, memory=self.controller.voice.memory)
+        with mock.patch.object(hanami.voice, 'Engine', lambda: engine), mock.patch.object(hanami, 'VOICE_AFTER', 200):
+            controller = hanami.Controller(startup=True)
+        try:
+            self.assertFalse(engine.alive(), 'not at once')
+            self.assertTrue(_wait(engine.alive, 5))
+            self.assertTrue(_wait(lambda: engine.status().state == hanami.voice.RUNNING))
+            self.assertEqual((engine.status().level, engine.status().mic_id), (2, '{x}'))
+            with mock.patch.object(hanami.QApplication, 'quit'):
+                controller.quit()
+            self.assertFalse(engine.alive(), 'stopped as Hanami quits')
+            self.assertEqual(engine.status().state, hanami.voice.STOPPED)
+            self.assertEqual(controller.voice.watch(), '')
+            controller._watch_voice()
+            self.assertFalse(engine.alive(), 'never started again while Hanami quits')
+        finally:
+            engine.stop(wait=1)
+            controller.hotkeys.clear()
+            controller._server.close()
+
+    def test_on_without_the_module_it_is_off(self):
+        # Hanami 0.1.110 carried the engine itself: with noise suppression on, a Hanami without the
+        # module turns it off, and Settings says it is not installed.
+        from unittest import mock
+        self.controller.hotkeys.clear()
+        self.controller._server.close()
+        settings = hanami.Settings()
+        settings.voice_on = True
+        settings.sync()
+        self._installed.stop()
+        empty = WORK / 'no-programs'
+        empty.mkdir(exist_ok=True)
+        try:
+            with mock.patch.dict(os.environ, {'HANAMI_PROGRAMS': str(empty)}):
+                self.assertFalse(hanami.voice.installed())
+                controller = hanami.Controller(startup=True)
+                try:
+                    self.assertFalse(controller.settings.voice_on)
+                    controller.show_settings('Noise suppression')
+                    window = controller.settings_window
+                    self.assertEqual(window.module_status.text(), 'Noise suppression is not installed.')
+                    self.assertFalse(window.module_install.isHidden())
+                    self.assertTrue(window.voice_controls.isHidden() and window.cable_section.isHidden())
+                    controller._voice_wanted()
+                    self.assertEqual(window.voice_status.text(), 'Noise suppression is not installed.')
+                    window.close()
+                finally:
+                    controller.hotkeys.clear()
+                    controller._server.close()
+        finally:
+            self._installed.start()
+
+    def test_a_game_changes_nothing(self):
+        c = self.controller
+        c.settings.voice_on = True
+        c._voice_start()
+        self.assertTrue(c.voice.alive())
+        c._game_changed(True)
+        c._watch_voice()
+        self.assertTrue(c.voice.alive())
+        c._game_changed(False)
+
+    def test_vb_cable_setup(self):
+        from unittest import mock
+        c = self.controller
+        answers, asked = [], []
+        v = hanami.voice
+        with mock.patch.object(v, 'run_helper', lambda action: (asked.append(action), answers.pop(0))[1]), \
+                mock.patch.object(v, 'cable_state', lambda: (False, False)), \
+                mock.patch.object(v, 'cable_bundled', lambda folder=None: True), \
+                mock.patch.object(v, 'microphones', lambda: []):
+            c.show_settings('Noise suppression')
+            window = c.settings_window
+            self.assertTrue(_wait(lambda: window.cable_status.text() == 'VB-CABLE is not installed.'))
+            self.assertTrue(_wait(lambda: window.voice_status.text() == 'VB-CABLE is not installed.'))
+            self.assertFalse(window.voice_on.isEnabled(), 'nothing to send it to')
+            answers.append(v.CANCELLED)                             # Windows' question refused
+            window.cable_install.click()
+            self.assertTrue(_wait(lambda: not c._cable_busy))
+            self.assertEqual(c.settings.cable_pending, '')
+            self.assertTrue(_wait(lambda: window.cable_status.text() == 'VB-CABLE is not installed.'))
+            self.assertTrue(window.cable_problem.isHidden(), 'nothing to say')
+            answers.append(v.FILES_CHANGED)
+            window.cable_install.click()
+            self.assertTrue(_wait(lambda: not window.cable_problem.isHidden()))
+            self.assertEqual(window.cable_problem.text(),
+                             'The VB-CABLE setup files are damaged. Remove noise suppression and install it again.')
+            answers.append(v.NOT_NAMED)                             # installed; its devices not there yet
+            window.cable_install.click()
+            self.assertTrue(_wait(lambda: window.cable_status.text() == v.RESTART_INSTALL))
+            self.assertEqual(c.settings.cable_pending, 'install', 'kept until Windows restarts')
+            self.assertEqual(c.settings.cable_rename, 'wanted', 'named once they are there')
+            self.assertTrue(window.cable_install.isHidden() and window.cable_remove.isHidden())
+            self.assertIn(('Hanami', v.RESTART_INSTALL), self.told)
+            self.assertEqual(asked, ['install'] * 3, 'one elevated step each time')
+            c.settings.cable_pending = ''
+            answers.append(v.DONE)
+            c._cable_asked('install')
+            self.assertTrue(_wait(lambda: not c._cable_busy))
+            self.assertEqual(c.settings.cable_rename, 'done', 'installed and named in the one step')
+
+    def test_named_without_asking_at_the_next_start(self):
+        # VB-CABLE's devices appeared only once Windows restarted: Hanami names them then, without
+        # administrator permission - and offers Rename VB-CABLE devices only if that is refused.
+        from unittest import mock
+        c, v = self.controller, hanami.voice
+        c.settings.cable_rename = 'wanted'
+        renamed, quiet, elevated = [False], [], []
+        quiet_answer = [v.ACCESS_DENIED]
+
+        def rename_cable():
+            quiet.append(1)
+            return quiet_answer[0]
+        with mock.patch.object(v, 'rename_cable', rename_cable), \
+                mock.patch.object(v, 'run_helper', lambda action: (elevated.append(action), v.DONE)[1]), \
+                mock.patch.object(v, 'cable_state', lambda: (True, renamed[0])), \
+                mock.patch.object(v, 'cable_bundled', lambda folder=None: True), \
+                mock.patch.object(v, 'microphones', lambda: []):
+            c.show_settings('Noise suppression')
+            window = c.settings_window
+            self.assertTrue(_wait(lambda: c.settings.cable_rename == 'ask'), c.settings.cable_rename)
+            self.assertEqual(quiet, [1], 'tried once, without asking')
+            self.assertEqual(elevated, [])
+            self.assertTrue(_wait(lambda: not window.cable_rename.isHidden()))
+            self.assertEqual(window.cable_status.text(), 'VB-CABLE is installed. Its devices were not renamed.')
+            self.assertIn('CABLE Output (VB-Audio Virtual Cable)', window.voice_hint.text())
+            renamed[0] = True
+            window.cable_rename.click()
+            self.assertTrue(_wait(lambda: not c._cable_busy and c.settings.cable_rename == 'done'))
+            self.assertEqual(elevated, ['rename'])
+            self.assertTrue(_wait(lambda: window.cable_rename.isHidden()))
+            self.assertTrue(_wait(lambda: 'select Hanami Microphone as' in window.voice_hint.text()))
+            # Named without asking: nothing offered, nothing elevated
+            c.settings.cable_rename = 'wanted'
+            renamed[0], quiet_answer[0] = False, v.DONE
+            c._rename_tried = -hanami.RENAME_EVERY
+            c._look_at_cable()
+            self.assertTrue(_wait(lambda: c.settings.cable_rename == 'done'))
+            self.assertEqual(elevated, ['rename'])
+            # A VB-CABLE that Hanami did not install is left as it is
+            c.settings.cable_rename = ''
+            c._rename_tried = -hanami.RENAME_EVERY
+            count = len(quiet)
+            c._cable_known(True, False, '')
+            self.assertEqual(len(quiet), count)
+
+    def test_one_installed_by_hanami_0_1_110_is_named(self):
+        s = self.controller.settings
+        s._store.remove('voice/cable_rename')
+        s._store.setValue('voice/cable_pending', json.dumps(['install', 1.0]))     # (Windows restarted since)
+        self.assertEqual(s.cable_pending, '')
+        self.assertEqual(s.cable_rename, 'wanted')
+        s.cable_rename = ''
+        self.assertEqual(s.cable_rename, '', 'once chosen, kept')
+
+    def test_removing_vb_cable_turns_it_off(self):
+        from unittest import mock
+        c = self.controller
+        c.settings.voice_on = True
+        c.settings.cable_rename = 'done'
+        c._voice_start()
+        with mock.patch.object(hanami.voice, 'run_helper', lambda action: hanami.voice.DONE), \
+                mock.patch.object(hanami.voice, 'cable_state', lambda: (True, True)), \
+                mock.patch.object(hanami.voice, 'cable_bundled', lambda folder=None: True), \
+                mock.patch.object(hanami.voice, 'microphones', lambda: []):
+            c.show_settings('Noise suppression')
+            window = c.settings_window
+            self.assertTrue(_wait(lambda: not window.cable_remove.isHidden()))
+            window.cable_remove.click()
+            self.assertFalse(c.settings.voice_on)
+            self.assertFalse(c.voice.alive())
+            self.assertFalse(window.voice_on.isChecked())
+            self.assertTrue(_wait(lambda: window.cable_status.text() == hanami.voice.RESTART_REMOVE))
+            self.assertEqual(c.settings.cable_rename, '')
+
+
+class _ReleaseSite:
+    """A stand-in GitHub on this PC (as test_install's), serving releases signed with a test key."""
+
+    def __init__(self, root: Path):
+        import http.server
+        import threading
+        from functools import partial
+        from hanami import ed25519
+        self.root, self.secret = root, ed25519.generate_secret()
+        root.mkdir(parents=True, exist_ok=True)
+
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(root)))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f'http://127.0.0.1:{self.server.server_address[1]}'
+        self.key = ed25519.public_key(self.secret).hex()
+
+    def publish(self, repo: str, app: str, version: str, name: str, data: bytes) -> None:
+        import base64
+        import hashlib
+        from hanami import ed25519
+        folder = self.root / repo / 'releases' / 'download' / f'v{version}'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
+        body = {'schema': 1, 'app': app, 'version': version, 'published_at': '2026-12-18T00:00:00Z', 'notes': '',
+                'desktop': {'file': name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()},
+                'android': None}
+        manifest = (json.dumps(body, indent=2) + '\n').encode()
+        signature = base64.b64encode(ed25519.sign(self.secret, manifest))
+        latest = self.root / repo / 'releases' / 'latest' / 'download'
+        latest.mkdir(parents=True, exist_ok=True)
+        for where in (folder, latest):
+            (where / 'latest.json').write_bytes(manifest)
+            (where / 'latest.json.sig').write_bytes(signature)
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+MODULE_BUILD = Path.home() / 'Documents' / 'HanamiVoice' / 'dist' / 'HanamiVoice'
+
+
+class VoiceModuleTests(_Controlled):
+    """The noise suppression module (catalog.VOICE) installed, updated and removed by the Controller,
+    from a stand-in release site, into a Programs folder of the test's own; no build of the module
+    where Hanami looks for one. The install is the real module's build, zipped as a release is (its
+    --self-test runs); VB-CABLE's helper never runs, and no microphone is opened."""
+
+    FAKE = NoiseSuppressionTests.FAKE
+
+    def setUp(self):
+        import dataclasses
+        from unittest import mock
+        if not (MODULE_BUILD / 'HanamiVoice.exe').is_file():
+            self.skipTest(f'no HanamiVoice build in {MODULE_BUILD}')
+        self.root = WORK / f'module-{self._testMethodName}'
+        self.site = _ReleaseSite(self.root / 'site')
+        (self.root / 'Start Menu').mkdir(parents=True, exist_ok=True)
+        cat = hanami.catalog
+        module = dataclasses.replace(cat.VOICE, dev_build=self.root / 'nowhere' / 'HanamiVoice.exe')
+        self.helper = mock.Mock(side_effect=AssertionError('the helper is never run here'))
+        self._patches = [mock.patch.dict(os.environ, {'HANAMI_PROGRAMS': str(self.root / 'Programs'),
+                                                      'HANAMI_START_MENU': str(self.root / 'Start Menu'),
+                                                      'HANAMI_RELEASE_SITE': self.site.url,
+                                                      'HANAMI_RELEASE_KEY': self.site.key}),
+                         mock.patch.object(cat, 'VOICE', module),
+                         mock.patch.dict(cat.MODULE_BY_NAME, {module.name: module}),
+                         mock.patch.object(cat, 'MODULES', (module,)),
+                         mock.patch.object(hanami.voice, 'run_helper', self.helper),
+                         mock.patch.object(hanami.voice, 'rename_cable', self.helper),
+                         mock.patch.object(hanami.voice, 'cable_state', lambda: (True, True)),
+                         mock.patch.object(hanami.voice, 'microphones', lambda: [])]
+        for patch in self._patches:
+            patch.start()
+        super().setUp()
+        import uuid
+        self.controller.voice = hanami.voice.Engine(command=self.FAKE,
+                                                    memory=f'Local\\HanamiVoiceSettingsTest-{uuid.uuid4().hex[:10]}')
+        self.module = module
+
+    def tearDown(self):
+        import shutil
+        self.controller.voice.stop(wait=1)
+        s = self.controller.settings
+        s.voice_on = False
+        s.set_installed(self.module.name, None)
+        if self.controller.settings_window is not None:
+            self.controller.settings_window.close()
+        super().tearDown()
+        for patch in reversed(self._patches):
+            patch.stop()
+        self.site.close()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def zipped(self) -> bytes:
+        import zipfile
+        path = self.root / 'HanamiVoice.zip'
+        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+            for item in sorted(MODULE_BUILD.rglob('*')):
+                if item.is_file():
+                    zf.write(item, f'HanamiVoice/{item.relative_to(MODULE_BUILD).as_posix()}')
+        return path.read_bytes()
+
+    def finish_job(self, seconds=90):
+        name = self.module.name
+        self.assertTrue(_wait(lambda: name not in self.controller.jobs, seconds), 'the job ended')
+
+    def put_installed(self, version: str) -> None:
+        folder = self.root / 'Programs' / 'HanamiVoice'
+        folder.mkdir(parents=True)
+        (folder / 'HanamiVoice.exe').write_bytes(b'MZ')
+        self.controller.settings.set_installed(self.module.name, version, ['HanamiVoice.exe'])
+
+    def test_install_and_remove(self):
+        c, name = self.controller, self.module.name
+        version = hanami.installer.exe_version(MODULE_BUILD / 'HanamiVoice.exe')
+        self.site.publish('blossqt/hanami-voice', 'HanamiVoice', version, f'HanamiVoice-{version}-win64.zip',
+                          self.zipped())
+        self.assertFalse(hanami.voice.installed())
+        c.show_settings('Noise suppression')
+        window = c.settings_window
+        self.assertEqual(window.module_status.text(), 'Noise suppression is not installed.')
+        self.assertTrue(window.voice_controls.isHidden() and window.cable_section.isHidden())
+        shown = []
+        real = window.show_module
+
+        def show_module(*args, **kw):
+            shown.append(args[1] if len(args) > 1 else kw.get('busy', ''))
+            real(*args, **kw)
+        window.show_module = show_module
+        window.module_install.click()
+        self.assertIn(name, c.jobs)
+        self.finish_job()
+        self.assertEqual(c.problems.get(name, ''), '')
+        record = c.settings.installed(name)
+        self.assertEqual(record['version'], version)
+        self.assertIn('HanamiVoice.exe', record['files'])
+        self.assertIn('vbcable', record['files'])
+        installed = self.root / 'Programs' / 'HanamiVoice'
+        self.assertTrue((installed / 'vbcable' / 'VBCABLE_Setup_x64.exe').is_file())
+        self.assertEqual(hanami.voice.engine_exe(), installed / 'HanamiVoice.exe', 'the engine, where it was put')
+        self.assertEqual(list((self.root / 'Start Menu').iterdir()), [], 'no shortcut: it is a part of Hanami')
+        self.assertTrue(any(s.startswith('Downloading noise suppression…') for s in shown), shown)
+        self.assertIn('Verifying noise suppression…', shown)
+        self.assertIn('Installing noise suppression…', shown)
+        self.assertFalse(window.voice_controls.isHidden() or window.cable_section.isHidden())
+        self.assertFalse(window.module_remove.isHidden())
+        self.assertTrue(window.module_status.isHidden())
+        self.assertEqual(self.told, [], 'nothing said from the tray: the page shows it')
+
+        # Removing: off first, the engine stopped, VB-CABLE left as it is
+        c.settings.voice_on = True
+        c._voice_start()
+        self.assertTrue(c.voice.alive())
+        window.module_remove.click()
+        self.assertFalse(c.settings.voice_on)
+        self.assertFalse(c.voice.alive())
+        self.assertFalse(window.voice_on.isChecked())
+        self.finish_job()
+        self.assertIsNone(c.settings.installed(name))
+        self.assertFalse(installed.exists(), 'its folder, emptied, is gone')
+        self.assertFalse(hanami.voice.installed())
+        self.assertEqual(window.module_status.text(), 'Noise suppression is not installed.')
+        self.assertTrue(window.voice_controls.isHidden())
+        self.assertIn('Removing noise suppression…', shown)
+        self.helper.assert_not_called()
+
+    def test_a_failed_install_says_why(self):
+        c = self.controller
+        c.show_settings('Noise suppression')
+        window = c.settings_window
+        window.module_install.click()                       # (nothing published)
+        self.finish_job()
+        self.assertEqual(window.module_problem.text(), 'HanamiVoice has no release yet.')
+        self.assertFalse(window.module_problem.isHidden())
+        self.assertFalse(window.module_install.isHidden(), 'it can be tried again')
+
+    def test_updated_quietly_the_engine_stopped_and_started_again(self):
+        from unittest import mock
+        from hanami import releases
+        c, name = self.controller, self.module.name
+        self.put_installed('1.1.0')
+        c.settings.voice_on = True
+        c._voice_start()
+        self.assertTrue(c.voice.alive())
+        first = c.voice.pid()
+        staged = self.root / 'Programs' / 'HanamiVoice.new'
+        staged.mkdir()
+        while_placed = []
+
+        def finish(app, staged, previous, home=None):
+            while_placed.append(c.voice.alive())
+            return ['HanamiVoice.exe', 'fe.q8']
+        asset = releases.Asset('HanamiVoice-1.2.0-win64.zip', 1, '0' * 64, 'https://example.invalid/v.zip')
+        release = releases.Release(name, '1.2.0', '', '', asset)
+        update_hanami = c.settings.update_hanami
+        try:
+            c.settings.update_hanami = True
+            with mock.patch.object(c, '_holding', lambda n: c.voice.alive()), \
+                    mock.patch.object(hanami.installer, 'prepare', lambda app, rel, progress, cancel: staged), \
+                    mock.patch.object(hanami.installer, 'finish', finish), \
+                    mock.patch.object(hanami.theme, 'quiet_now', lambda: False):
+                c._releases_checked({name: release})            # the normal check: it goes in by itself
+                self.assertIn(name, c.jobs)
+                self.assertEqual(c.jobs[name].kind, 'update')
+                self.finish_job()
+        finally:
+            c.settings.update_hanami = update_hanami
+        self.assertEqual(while_placed, [False], 'never swapped while the engine runs')
+        self.assertTrue(c.voice.alive(), 'started again')
+        self.assertNotEqual(c.voice.pid(), first)
+        self.assertEqual(c.settings.installed(name)['version'], '1.2.0')
+        self.assertEqual(self.told, [], 'quietly: nothing said')
+        self.assertFalse(c.update_available(name))
+
+    def test_not_updated_by_itself_with_hanamis_updates_off(self):
+        from unittest import mock
+        from hanami import releases
+        c, name = self.controller, self.module.name
+        self.put_installed('1.1.0')
+        asset = releases.Asset('HanamiVoice-1.2.0-win64.zip', 1, '0' * 64, 'https://example.invalid/v.zip')
+        update_hanami = c.settings.update_hanami
+        try:
+            c.settings.update_hanami = False
+            with mock.patch.object(hanami.theme, 'quiet_now', lambda: False):
+                c._releases_checked({name: releases.Release(name, '1.2.0', '', '', asset)})
+            self.assertNotIn(name, c.jobs)
+            self.assertTrue(c.update_available(name))
+            self.assertEqual(self.told, [], 'not mentioned from the tray either')
+        finally:
+            c.settings.update_hanami = update_hanami
 
 
 if __name__ == '__main__':

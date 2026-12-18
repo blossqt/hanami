@@ -112,15 +112,15 @@ def _device_name(device: ctypes.c_void_p) -> str:
         _release(store)
 
 
-def outputs() -> list[Output]:
-    """The sound outputs that are plugged in and turned on, as Windows lists them."""
+def _endpoints(flow: int, what: str) -> list[Output]:
+    """The endpoints of one direction (E_RENDER, E_CAPTURE) that are plugged in and turned on."""
     try:
         enumerator = _create(CLSID_MMDeviceEnumerator, IID_IMMDeviceEnumerator)
     except OSError as error:
-        raise AudioError(f'Windows did not list the sound outputs ({error})') from None
+        raise AudioError(f'Windows did not list the {what} ({error})') from None
     try:
         collection = ctypes.c_void_p()
-        _call(enumerator, 3, E_RENDER, DEVICE_STATE_ACTIVE, ctypes.byref(collection),
+        _call(enumerator, 3, flow, DEVICE_STATE_ACTIVE, ctypes.byref(collection),
               argtypes=(ctypes.c_int, wintypes.DWORD, ctypes.c_void_p))                 # EnumAudioEndpoints
         try:
             count = wintypes.UINT()
@@ -138,6 +138,16 @@ def outputs() -> list[Output]:
             _release(collection)
     finally:
         _release(enumerator)
+
+
+def outputs() -> list[Output]:
+    """The sound outputs that are plugged in and turned on, as Windows lists them."""
+    return _endpoints(E_RENDER, 'sound outputs')
+
+
+def inputs() -> list[Output]:
+    """The microphones (and other recording devices) plugged in and turned on, as Windows lists them."""
+    return _endpoints(E_CAPTURE, 'microphones')
 
 
 def current() -> str:
