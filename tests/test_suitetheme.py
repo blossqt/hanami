@@ -203,9 +203,8 @@ class ChoicesTests(unittest.TestCase):
         suitetheme.app_mode('system')                       # back to the suite's
         self.assertEqual(suitetheme._scheme(), Qt.ColorScheme.Light)
 
-    def test_animations_can_be_turned_off(self):
-        self.assertTrue(suitetheme.motion_chosen())
-        suitetheme.set_motion(False)
+    def test_animations_go_with_windows(self):
+        suitetheme._motion = False                          # as when Windows' animation effects are off
         self.assertFalse(suitetheme.motion_on())
         window = QWidget()
         box = QCheckBox('Start with Windows')
@@ -779,21 +778,26 @@ class GameTests(unittest.TestCase):
         suitetheme._check_game()
         self.assertEqual(heard, [True, False])
 
-    def test_not_when_turned_off(self):
-        self.assertTrue(suitetheme.game_quiet_chosen(), 'on until turned off')
-        suitetheme.set_game_quiet(False)
+    def test_always_quiet_for_a_game(self):
+        suitetheme._set_suite_value('GameQuiet', winreg.REG_DWORD, 0)  # chosen off before the page went
         self.in_front = True
         suitetheme._check_game()
-        self.assertFalse(suitetheme.quiet_now())
-        suitetheme.set_game_quiet(True)
-        self.assertTrue(suitetheme.quiet_now(), 'turning it on takes effect at once')
+        self.assertTrue(suitetheme.quiet_now(), 'no longer a choice')
 
-    def test_grabbits_downloads_slow_down_unless_chosen_otherwise(self):
+    def test_grabbits_downloads_always_slow_down(self):
+        suitetheme._set_suite_value('GameDownloads', winreg.REG_SZ, 'pause')
         self.assertEqual(suitetheme.game_downloads(), 'slow')
-        suitetheme.set_game_downloads('pause')
-        self.assertEqual(suitetheme.game_downloads(), 'pause')
-        suitetheme.set_game_downloads('nonsense')
-        self.assertEqual(suitetheme.game_downloads(), 'slow')
+
+    def test_the_retired_choices_are_taken_away(self):
+        suitetheme._set_suite_value('Motion', winreg.REG_DWORD, 0)
+        suitetheme._set_suite_value('GameQuiet', winreg.REG_DWORD, 0)
+        suitetheme._set_suite_value('GameDownloads', winreg.REG_SZ, 'keep')
+        suitetheme._set_suite_value('Mode', winreg.REG_SZ, 'dark')
+        suitetheme.forget_retired_choices()
+        for name in ('Motion', 'GameQuiet', 'GameDownloads'):
+            self.assertIsNone(suitetheme._suite_value(name), name)
+        self.assertEqual(suitetheme._suite_value('Mode'), 'dark', 'what is still chosen stays')
+        suitetheme.forget_retired_choices()                     # nothing left to take: fine
 
     def test_the_glass_takes_no_shots_of_a_game(self):
         window = QWidget()
@@ -1020,7 +1024,7 @@ class MotionTests(unittest.TestCase):
         self.assertEqual(window.windowOpacity(), 1.0, 'ready to be shown again')
 
     def test_at_once_with_animations_off(self):
-        suitetheme.set_motion(False)
+        suitetheme._motion = False                          # Windows' animation effects off
         window = QWidget(None, Qt.FramelessWindowHint | Qt.Tool)
         window.show()
         app.processEvents()
