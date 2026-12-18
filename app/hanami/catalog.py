@@ -36,6 +36,9 @@ class SuiteApp:
     only_once_installed: bool = False
     # Has an updater of its own, so Hanami leaves a copy it didn't install to that.
     updates_itself: bool = False
+    # A part of Hanami, downloaded only when asked for (MODULES): installed, updated and removed as
+    # an app is, but with no card, no window, no tray menu and no Start menu shortcut.
+    module: bool = False
 
     @property
     def manifest_app(self) -> str:
@@ -79,8 +82,27 @@ HANAMI = SuiteApp('Hanami', 'The suite’s launcher and installer.', 'Hanami.exe
                   _DOCUMENTS / 'Hanami' / 'dist' / 'Hanami' / 'Hanami.exe',
                   'blossqt/hanami', 'bb21c85150684fb56ecebb1d64c0862025c7f0a52e6ccb3467576e81a96afd69')
 
-BY_NAME = {app.name: app for app in SUITE}
+# Noise suppression (voice.py): HanamiVoice.exe, its noise model and VB-CABLE's driver pack, in a
+# repository of its own (blossqt/hanami-voice, built in Documents\HanamiVoice). Downloaded from
+# Settings > Noise suppression since 0.1.111 (the user, 2026-12-18); until then every Hanami carried it.
+VOICE = SuiteApp('HanamiVoice', 'Noise suppression for the microphone.', 'HanamiVoice.exe',
+                 _DOCUMENTS / 'HanamiVoice' / 'dist' / 'HanamiVoice' / 'HanamiVoice.exe',
+                 'blossqt/hanami-voice', 'ebcd696496c6849cba23d3c02b1accb9cbd4412be7ee6c79a0769e6a6e8d4966',
+                 module=True)
+MODULES = (VOICE,)
+
+BY_NAME = {app.name: app for app in SUITE}       # the apps, each with a card
 ORDER = {app.name: i for i, app in enumerate(SUITE)}
+MODULE_BY_NAME = {module.name: module for module in MODULES}
+
+
+def find(name: str) -> SuiteApp:
+    """An app or a module, by name (KeyError if neither)."""
+    return BY_NAME[name] if name in BY_NAME else MODULE_BY_NAME[name]
+
+
+def known(name: str) -> bool:
+    return name in BY_NAME or name in MODULE_BY_NAME
 
 
 def programs() -> Path:

@@ -1,23 +1,28 @@
 """Noise suppression: the microphone, cleaned of noise, as a microphone other apps can choose.
 
-HanamiVoice.exe (voice\\engine, in C++, beside Hanami.exe in voice\\) reads the chosen microphone,
-takes the noise out with FastEnhancer (faster-enhancer.c) and plays the result into VB-CABLE's
-input. VB-CABLE is a virtual audio cable by VB-Audio Software: what is played into "CABLE Input"
-comes out of "CABLE Output", which Discord and other apps select as their microphone.
+It is a module Hanami downloads when asked (Settings > Noise suppression): HanamiVoice, a release
+of its own (catalog.VOICE, github.com/blossqt/hanami-voice), installed, updated and removed as the
+suite's apps are, into %LOCALAPPDATA%\\Programs\\HanamiVoice (module_folder). Its HanamiVoice.exe, in
+C++, reads the chosen microphone, takes the noise out with FastEnhancer and plays the result into
+VB-CABLE. VB-CABLE is a virtual audio cable by VB-Audio Software: what is played into its input comes
+out of its output, which Discord and other apps select as their microphone. Once installed through
+Hanami, the two are named Hanami Microphone Feed and Hanami Microphone.
 
 Hanami and the engine share a 4096-byte block of memory (MEMORY) and nothing else: Hanami writes
 the level, the microphone and when to stop; the engine writes how it is (Block, Status). The engine
 ends when told to stop, or when Hanami - its --parent - ends. Engine starts it, stops it and
 watches it (watch), starting it again when it has ended or stopped answering.
 
-VB-CABLE's own setup, carried as VB-Audio distributes it (voice\\vbcable\\), installs or removes
-the driver, run with administrator permission (run_setup) once its files match the hashes below.
+VB-CABLE's own setup, carried in the module as VB-Audio distributes it (vbcable\\), installs or removes
+the driver: HanamiVoice.exe --install-cable / --remove-cable, run with administrator permission
+(run_helper), checks every file against the hashes it pins, runs the setup and (installing) names the
+endpoints. Naming needs no administrator permission (rename_cable): Hanami does it at its next start
+when the endpoints only appear once Windows has restarted.
 """
 
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import mmap
 import os
 import struct
@@ -39,54 +44,26 @@ MOST_WAIT = 60.0
 HEALTHY = 60.0          # s running after which the waits start again from FIRST_WAIT
 STOP_WAIT = 3.0         # s a stopped engine gets to end by itself before it is ended
 
-# The memory's fields (voice\engine\shm.h)
+# The memory's fields (HanamiVoice\engine\shm.h)
 _LEVEL, _STOP, _SEQ, _HEARTBEAT, _STATE, _LOAD, _DELAY, _PID, _UNDERRUNS = 8, 12, 16, 20, 24, 28, 32, 36, 40
 _MIC_ID, _MIC_NAME, _CABLE_NAME = (48, 512), (1072, 256), (1584, 256)
 
 CABLE_SETUP = 'VBCABLE_Setup_x64.exe'
-# VBCABLE_Driver_Pack46.zip (www.vb-cable.com), every file as VB-Audio ships it. Hanami runs only
-# the setup, and only once every one of these matches: the setup installs the driver files beside it.
-CABLE_FILES = {
-    'pin_in.ico': '934865449455103c1c5997d8220acd160c3891f8a870f8e745b743d12681ac42',
-    'pin_out.ico': 'e8728a811e1f1af7d2ba31f77e47d449d5bba091e3e89a0df325ac7a3e67652c',
-    'readme.txt': 'f865f3e78e37006d48e56c93f51eff4ca79acda9969854400d79bfa3db38a8d5',
-    'vbaudio_cable64_2003.cat': '70f88e34c857c999367eb5b0303e23f5676b15a79ed4054f374749232baa0e3a',
-    'vbaudio_cable64_2003.sys': '5a726f3f1616f587c9f118bf337fd359df3f7cb9fc967a14229d59a31f2a9720',
-    'vbaudio_cable64_vista.cat': 'cc17731e91f2f071e4a108bba34a2b8dcb69ea5975f4b9c39fcbc670e5cf15fb',
-    'vbaudio_cable64_vista.sys': '703572fa9e8aa1616e6b2abd36b91a4718de77eadc02ae05ed2c8f304d058afc',
-    'vbaudio_cable64_win10.cat': '5d24c17858b49ad83bb856c66c24c5c2aecdb89cbaae2f8179c15d351124fa9f',
-    'vbaudio_cable64_win10.sys': '7ebcbbe7004d185f7b29613cd27fdc2dd71c1712224b767a74d2f66bdc33a7ef',
-    'vbaudio_cable64_win7.cat': '800b541f06bba3925ba058e7cc7ca837cfd4d845e073309eb2a9d36a2626403a',
-    'vbaudio_cable64_win7.sys': 'c7f3be383c81ab9aa642479f95872e40e19a4cfd72d4c8d7de80abc11b713e21',
-    'vbaudio_cable64arm_win10.sys': '85c217af826c2e1d478b52afc7c2248889c8478030d44e8134bd4c23b8915216',
-    'vbaudio_cable_2003.cat': '23a10e3bcd6ffe0de6d3d67830be4c447724b3299e13e954dd6bd2257cf55da1',
-    'vbaudio_cable_2003.sys': '9650e20c38429d4680a7e603ecbe6601914ec4c94f8473112f21515bf53b84cf',
-    'vbaudio_cable_vista.cat': '810b30193a400b1559302c23f81ef8aaadf038b3caf3aff9bf200b59688a2def',
-    'vbaudio_cable_vista.sys': '8b02c26313b75ceb8fb9bd16b6b167cf70d7f3bc977dfc1986c0859f8c72b49f',
-    'vbaudio_cable_win7.cat': '1c38afacf115818c925bc26faf216e3563e85bbc4d6d793e5f76f2aa670d08e7',
-    'vbaudio_cable_win7.sys': 'd047e3ee66e3ee023e598232ea22aa28dbb39adeabe818adfb2a72ab738df0b9',
-    'vbaudio_cable_xp.cat': '51434ebbda13caf3c7617ef3035126baacca3e523feaf6828b398d52503d70d2',
-    'vbaudio_cable_xp.sys': '9f9bc80a96cc94c761887749e51d9b4fb7ee6741ce624b8b2f9f85cd2e3fb02e',
-    'VBCABLE_ControlPanel.exe': '057d0965a633924acbb6bf6f74f3920e7abc65920f56976bb1d8d1e9fb8c43a1',
-    'VBCABLE_Setup.exe': '01ffc86b623ff3c75a883aa900c0215a89482988e1c8e55988fc0a9fb513dbed',
-    'VBCABLE_Setup_x64.exe': '734c35dfa6d98f48782a451633ceb471166ec70d60482fd89a1123d0ee3c4f41',
-    'vbMmeCable64_2003.inf': '73aa40eef245da221c6fc6ea3299983421c9a9051df8da7414652304f01bb835',
-    'vbMmeCable64_vista.inf': '340feb0ce66ffb7922595a763bf23d2fec07bed9e50b6cb6327e559174c515d4',
-    'vbMmeCable64_win10.inf': 'cecf9181b6c85842d707330efc594824a749a1d9e01db46eba0e60e72f0a66ee',
-    'vbMmeCable64_win7.inf': 'da35387ccfe813f5c553bb7e0caf4e67adbb4429e742c2bd3c2014f80e6ec516',
-    'vbMmeCable_2003.inf': '64b67f80535d92a1a8625b4c9b9f7302ed959cb375947ca993b8cbaf205d3569',
-    'vbMmeCable_vista.inf': '50761a7e817b3a5e96a4eb8e3d31fbc249b0601343dcb732dd3cbe0b0a70f232',
-    'vbMmeCable_win7.inf': '5664f33116c1021f4280cfde1c571554fbb70b5480bd58a4fd53b281cd4f515c',
-    'vbMmeCable_xp.inf': '58d9737fa732c11c8cc52839a3f61ecf2cb2a98a7dfffe423e3e591de7f56d46',
-}
-
-CABLE_INPUT = 'CABLE Input (VB-Audio Virtual Cable)'      # the output the engine plays into
-CABLE_OUTPUT = 'CABLE Output (VB-Audio Virtual Cable)'    # the microphone other apps choose
+CABLE_INTERFACE = 'VB-Audio Virtual Cable'     # VB-CABLE's adapter, as its INF names it
+MIC_NAME = 'Hanami Microphone'                 # VB-CABLE's output ("CABLE Output"), as Hanami names it
+FEED_NAME = 'Hanami Microphone Feed'           # its input ("CABLE Input"), which the engine plays into
 RESTART_INSTALL = 'Restart Windows to finish installing VB-CABLE.'
 RESTART_REMOVE = 'Restart Windows to finish removing VB-CABLE.'
-NOT_BUNDLED = 'Not in this build of Hanami.'
+NOT_INSTALLED = 'Noise suppression is not installed.'
+
+# HanamiVoice.exe's exit codes for VB-CABLE (engine\cable.h), and two of Hanami's own
+DONE, NOT_ADMINISTRATOR, FILES_CHANGED, SETUP_NOT_STARTED, SETUP_FAILED = 0, 21, 22, 23, 24
+NOT_NAMED, ACCESS_DENIED, NAME_FAILED, SETUP_BLOCKED = 25, 26, 27, 28
+CANCELLED, NOT_STARTED = -1, -2                 # the permission was refused; the helper did not start
+_HELPER = {'install': '--install-cable', 'remove': '--remove-cable', 'rename': '--rename-cable'}
 
 _CREATE_NO_WINDOW = 0x08000000
+_BELOW_NORMAL = 0x00004000
 _ERROR_CANCELLED = 1223
 _PF_AVX2_INSTRUCTIONS_AVAILABLE = 40
 
@@ -108,39 +85,31 @@ def memory_name() -> str:
 
 # --------------------------------------------------------------------------- the files
 
-def bundled_folder() -> Path:
-    """Where this Hanami carries the engine (and VB-CABLE's setup in vbcable\\): beside Hanami.exe -
-    or, run from its source, in its last build, else where voice\\build.ps1 builds by default."""
-    if getattr(sys, 'frozen', False):
-        return Path(sys.executable).parent / 'voice'
-    built = Path(__file__).resolve().parents[2] / 'dist' / 'Hanami' / 'voice'
-    if (built / 'HanamiVoice.exe').is_file():
-        return built
-    return Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'HanamiBuild' / 'voice'
+def module_folder() -> Path:
+    """Where the noise suppression module is: where Hanami installs it, else this PC's own build of
+    it (catalog.VOICE.dev_build, HanamiVoice\\dist\\HanamiVoice), else where Hanami would install it."""
+    from . import catalog
+    for exe in (catalog.installed_exe(catalog.VOICE), catalog.VOICE.dev_build):
+        if exe.is_file():
+            return exe.parent
+    return catalog.install_dir(catalog.VOICE)
 
 
 def engine_exe() -> Path:
-    return bundled_folder() / 'HanamiVoice.exe'
+    return module_folder() / 'HanamiVoice.exe'
+
+
+def installed() -> bool:
+    """Whether the noise suppression module is on this PC."""
+    return engine_exe().is_file()
 
 
 def cable_folder() -> Path:
-    return bundled_folder() / 'vbcable'
+    return module_folder() / 'vbcable'
 
 
 def cable_bundled(folder: Path | None = None) -> bool:
     return ((folder or cable_folder()) / CABLE_SETUP).is_file()
-
-
-def verify_cable(folder: Path | None = None) -> bool:
-    """Whether every file of VB-CABLE's pack is there, as VB-Audio ships it (CABLE_FILES)."""
-    folder = folder or cable_folder()
-    for name, digest in CABLE_FILES.items():
-        try:
-            if hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest:
-                return False
-        except OSError:
-            return False
-    return True
 
 
 def processor_supported() -> bool:
@@ -168,29 +137,114 @@ def pending(stored, slack: float = 120.0) -> str:
 @dataclass(frozen=True)
 class Cable:
     installed: bool         # its input is there and turned on
-    bundled: bool           # this Hanami carries its setup
+    bundled: bool           # the module carries its setup
     pending: str = ''       # 'install' or 'remove': its setup finished, and waits for a restart of Windows
+    renamed: bool = False   # its endpoints are named Hanami Microphone and Hanami Microphone Feed
+    rename: bool = False    # they could not be named without administrator permission: Hanami offers it
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    capture: bool
+    id: str
+    name: str               # as Windows shows it: "<desc> (<interface>)"
+    desc: str               # what a rename changes
+    interface: str          # the adapter's name, which a rename leaves as it is
+
+
+_PKEY_DEVICE_DESC = ('A45C254E-DF1C-4EFD-8020-67D146A850E0', 2)
+_PKEY_INTERFACE_NAME = ('026E516E-B814-414B-83CD-856D6FEF4822', 2)
+
+
+def endpoints() -> list[Endpoint]:
+    """The audio endpoints turned on, both ways, with their descriptions and adapters - read only."""
+    from . import audio
+    keys = {name: audio.PROPERTYKEY(audio.GUID.of(fmtid), pid) for name, (fmtid, pid) in
+            (('desc', _PKEY_DEVICE_DESC), ('interface', _PKEY_INTERFACE_NAME))}
+    keys['name'] = audio.PKEY_Device_FriendlyName
+
+    def text(store, key) -> str:
+        value = audio.PROPVARIANT()
+        audio._call(store, 5, ctypes.byref(key), ctypes.byref(value),
+                    argtypes=(ctypes.c_void_p, ctypes.c_void_p))                     # IPropertyStore::GetValue
+        try:
+            return ctypes.wstring_at(value.pointer) if value.vt == audio.VT_LPWSTR and value.pointer else ''
+        finally:
+            audio.ole32.PropVariantClear(ctypes.byref(value))
+
+    found = []
+    enumerator = audio._create(audio.CLSID_MMDeviceEnumerator, audio.IID_IMMDeviceEnumerator)
+    if not enumerator:
+        raise OSError('Windows did not list the audio devices.')
+    try:
+        for flow in (audio.E_RENDER, audio.E_CAPTURE):
+            collection = ctypes.c_void_p()
+            audio._call(enumerator, 3, flow, audio.DEVICE_STATE_ACTIVE, ctypes.byref(collection),
+                        argtypes=(ctypes.c_int, wintypes.DWORD, ctypes.c_void_p))   # EnumAudioEndpoints
+            if not collection:
+                continue
+            try:
+                count = wintypes.UINT()
+                audio._call(collection, 3, ctypes.byref(count), argtypes=(ctypes.c_void_p,))
+                for index in range(count.value):
+                    device = ctypes.c_void_p()
+                    audio._call(collection, 4, index, ctypes.byref(device), argtypes=(wintypes.UINT, ctypes.c_void_p))
+                    if not device:
+                        continue
+                    try:
+                        store = ctypes.c_void_p()
+                        audio._call(device, 4, 0, ctypes.byref(store),
+                                    argtypes=(wintypes.DWORD, ctypes.c_void_p))       # OpenPropertyStore(STGM_READ)
+                        try:
+                            values = {name: text(store, key) for name, key in keys.items()} if store else {}
+                        finally:
+                            audio._release(store)
+                        found.append(Endpoint(flow == audio.E_CAPTURE, audio._device_id(device), values.get('name', ''),
+                                              values.get('desc', ''), values.get('interface', '')))
+                    finally:
+                        audio._release(device)
+            finally:
+                audio._release(collection)
+    finally:
+        audio._release(enumerator)
+    return found
+
+
+def cable_endpoints(found: list[Endpoint]) -> list[Endpoint]:
+    """VB-CABLE's, told by its adapter, never by their own names (a rename changes those)."""
+    return [e for e in found if CABLE_INTERFACE.lower() in e.interface.lower()]
+
+
+def cable_state(found: list[Endpoint] | None = None) -> tuple[bool, bool]:
+    """(VB-CABLE's input is there and turned on, its endpoints are named as Hanami names them)."""
+    try:
+        cable = cable_endpoints(endpoints() if found is None else found)
+    except OSError:
+        return False, False
+    inputs = [e for e in cable if not e.capture]
+    renamed = any(e.capture and e.desc == MIC_NAME for e in cable) and any(e.desc == FEED_NAME for e in inputs)
+    return bool(inputs), renamed
 
 
 def cable_installed() -> bool:
-    """Whether VB-CABLE's input - an output to Windows - is there and turned on."""
-    from . import audio
-    try:
-        names = [output.name.lower() for output in audio.outputs()]
-    except OSError:
-        return False
-    return any('cable input' in name and 'vb-audio' in name for name in names)
+    return cable_state()[0]
 
 
 def microphones() -> list:
-    """The microphones to choose from (audio.Output): VB-CABLE's own and VB-Audio's other virtual
-    devices are left out - the engine would hear itself."""
+    """The microphones to choose from (audio.Output): VB-CABLE's own (as "Hanami Microphone" too)
+    and VB-Audio's other virtual devices are left out - the engine would hear itself."""
     from . import audio
     try:
         found = audio.inputs()
     except OSError:
         return []
     return [mic for mic in found if 'vb-audio' not in mic.name.lower()]
+
+
+def hint(renamed: bool) -> str:
+    """What other apps are to choose, under the switch."""
+    mic = MIC_NAME if renamed else 'CABLE Output (VB-Audio Virtual Cable)'
+    return f'In Discord and other apps, select {mic} as the microphone and turn off their noise suppression.'
 
 
 # --------------------------------------------------------------------------- the shared memory
@@ -213,7 +267,7 @@ class Status:
 
 
 class Block:
-    """The 4096 bytes Hanami and the engine share (voice\\engine\\shm.h), little-endian."""
+    """The 4096 bytes Hanami and the engine share (HanamiVoice\\engine\\shm.h), little-endian."""
 
     def __init__(self, name: str | None = None):
         self.name = name or memory_name()
@@ -419,10 +473,10 @@ def wait_gone(exe: Path, seconds: float) -> bool:
         time.sleep(0.1)
 
 
-def status_line(on: bool, bundled: bool, cable: bool, engine: Engine) -> str:
+def status_line(on: bool, installed: bool, cable: bool, engine: Engine) -> str:
     """The noise suppression's status, as Settings shows it."""
-    if not bundled:
-        return NOT_BUNDLED
+    if not installed:
+        return NOT_INSTALLED
     if not cable:
         return 'VB-CABLE is not installed.'
     if not on:
@@ -430,7 +484,7 @@ def status_line(on: bool, bundled: bool, cable: bool, engine: Engine) -> str:
     if engine.failed:
         if not processor_supported():
             return 'Noise suppression requires a processor with AVX2.'
-        return 'The noise model did not load. Reinstall Hanami.'
+        return MODEL_FAILED_TEXT
     waiting = engine.restart_in()
     if waiting is not None:
         return f'Noise suppression stopped. It restarts in {max(1, round(waiting))} s.'
@@ -445,8 +499,11 @@ def status_line(on: bool, bundled: bool, cable: bool, engine: Engine) -> str:
     if status.state == NO_CABLE:
         return 'VB-CABLE is not installed.'
     if status.state == MODEL_FAILED:
-        return 'The noise model did not load. Reinstall Hanami.'
+        return MODEL_FAILED_TEXT
     return 'Starting.'
+
+
+MODEL_FAILED_TEXT = 'The noise model did not load. Remove noise suppression and install it again.'
 
 
 # --------------------------------------------------------------------------- VB-CABLE's setup
@@ -459,34 +516,70 @@ class _ShellExecuteInfo(ctypes.Structure):
                 ('dwHotKey', wintypes.DWORD), ('hIconOrMonitor', wintypes.HANDLE), ('hProcess', wintypes.HANDLE)]
 
 
-def run_setup(action: str, folder: Path | None = None) -> str:
-    """Install ('install') or remove ('remove') VB-CABLE, through its own setup run with
-    administrator permission - Windows asks first. Waits for it. The answer: RESTART_INSTALL or
-    RESTART_REMOVE once it has done its part, '' if the permission was refused, else what went wrong."""
-    folder = folder or cable_folder()
-    setup = folder / CABLE_SETUP
-    if action not in ('install', 'remove'):
+def run_helper(action: str, exe: Path | None = None) -> int:
+    """HanamiVoice.exe --install-cable, --remove-cable or --rename-cable ('install', 'remove',
+    'rename'), run with administrator permission - Windows asks first. Waits for it. The answer: its
+    exit code (DONE, NOT_NAMED, ...), CANCELLED if the permission was refused, NOT_STARTED if it did
+    not start."""
+    if action not in _HELPER:
         raise ValueError(action)
-    if not setup.is_file():
-        return 'This build of Hanami does not include VB-CABLE.'
-    if not verify_cable(folder):
-        return 'The VB-CABLE setup files are damaged. Reinstall Hanami.'
+    exe = exe or engine_exe()
+    if not exe.is_file():
+        return NOT_STARTED
     info = _ShellExecuteInfo()
     info.cbSize = ctypes.sizeof(info)
     info.fMask = 0x00000040 | 0x00000100            # SEE_MASK_NOCLOSEPROCESS, SEE_MASK_NOASYNC
-    info.lpVerb, info.lpFile = 'runas', str(setup)
-    info.lpParameters = '-i -h' if action == 'install' else '-u -h'
-    info.lpDirectory, info.nShow = str(folder), 0
+    info.lpVerb, info.lpFile, info.lpParameters = 'runas', str(exe), _HELPER[action]
+    info.lpDirectory, info.nShow = str(exe.parent), 0
     if not _shell.ShellExecuteExW(ctypes.byref(info)):
-        return '' if ctypes.get_last_error() == _ERROR_CANCELLED else 'The VB-CABLE setup did not start.'
+        return CANCELLED if ctypes.get_last_error() == _ERROR_CANCELLED else NOT_STARTED
     if not info.hProcess:
-        return 'The VB-CABLE setup did not start.'
+        return NOT_STARTED
     try:
         _kernel.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)
         code = wintypes.DWORD()
         _kernel.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
     finally:
         _kernel.CloseHandle(info.hProcess)
-    if code.value != 0:
-        return f'The VB-CABLE setup failed (code {code.value}).'
-    return RESTART_INSTALL if action == 'install' else RESTART_REMOVE
+    return int(code.value)
+
+
+def rename_cable(exe: Path | None = None) -> int:
+    """Name VB-CABLE's endpoints without administrator permission, as Windows' Sound settings do
+    (HanamiVoice.exe --rename-cable, through IPolicyConfig): DONE, NOT_NAMED (not there yet),
+    ACCESS_DENIED or NAME_FAILED - NOT_STARTED if it did not run."""
+    exe = exe or engine_exe()
+    if not exe.is_file():
+        return NOT_STARTED
+    from .installer import clean_environment
+    try:
+        done = subprocess.run([str(exe), '--rename-cable'], cwd=str(exe.parent), env=clean_environment(),
+                              creationflags=_CREATE_NO_WINDOW | _BELOW_NORMAL, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return NOT_STARTED
+    return done.returncode
+
+
+def helper_message(action: str, code: int) -> str:
+    """What the helper's answer means, as Settings and the tray say it: '' when there is nothing to
+    say (the permission was refused, or a rename went through)."""
+    if code == CANCELLED:
+        return ''
+    if action == 'rename':
+        if code == DONE:
+            return ''
+        if code == NOT_NAMED:
+            return 'The VB-CABLE devices were not found. Restart Windows and try again.'
+        if code == NOT_STARTED:
+            return 'The VB-CABLE devices were not renamed. Noise suppression did not start.'
+        return f'The VB-CABLE devices were not renamed (code {code}).'
+    if code in (DONE, NOT_NAMED):
+        return RESTART_INSTALL if action == 'install' else RESTART_REMOVE
+    return {NOT_STARTED: 'The VB-CABLE setup did not start.',
+            SETUP_NOT_STARTED: 'The VB-CABLE setup did not start.',
+            NOT_ADMINISTRATOR: 'The VB-CABLE setup requires administrator permission.',
+            FILES_CHANGED: 'The VB-CABLE setup files are damaged. Remove noise suppression and install it again.',
+            SETUP_FAILED: 'The VB-CABLE setup failed.',
+            SETUP_BLOCKED: 'The VB-CABLE setup is blocked on this PC (HANAMI_VOICE_NO_SETUP).'}.get(
+        code, f'The VB-CABLE setup failed (code {code}).')

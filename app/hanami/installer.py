@@ -239,7 +239,7 @@ def finish(app: SuiteApp, staged: Path, previous: list[str] | None = None,
     except ReleaseError:
         shutil.rmtree(staged, ignore_errors=True)
         raise
-    if home is None:
+    if home is None and not app.module:            # a module is a part of Hanami: no shortcut of its own
         add_shortcut(app)
     return names
 

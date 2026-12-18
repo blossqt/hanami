@@ -1,4 +1,4 @@
-"""A stand-in for HanamiVoice.exe in tests: it speaks the engine's shared memory (voice\\engine\\shm.h)
+"""A stand-in for HanamiVoice.exe in tests: it speaks the engine's shared memory (HanamiVoice\\engine\\shm.h)
 and opens no device. Run as the engine is: --run --memory <name> --parent <pid>.
 
 FAKE_VOICE_MODE says how it behaves:
