@@ -92,7 +92,7 @@ class SoundToggle(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        c = theme.colors()
+        c = theme.colors_at(self)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
@@ -168,7 +168,7 @@ class MicButton(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        c = theme.colors()
+        c = theme.colors_at(self)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)

@@ -413,6 +413,40 @@ class LensTests(unittest.TestCase):
         self.assertFalse(top.light, 'dark words over the white page')
         self.assertTrue(bottom.light, 'light words over the dark program')
 
+    def test_widgets_on_a_pop_up_take_colours_from_the_glass_behind_them(self):
+        """A slider's name on the edge panel, over a white page, was light grey on light glass and
+        all but gone (2026-12-17): a widget on an own-words window reads the glass where it is on
+        that window, and every colour it paints its words and marks in follows it."""
+        window = QWidget()
+        window.resize(200, 100)
+        window.setProperty(suitetheme._FROSTED, True)
+        window.setProperty(suitetheme._OWN_WORDS, True)
+        top, bottom = QWidget(window), QWidget(window)
+        top.setGeometry(10, 10, 180, 30)
+        bottom.setGeometry(10, 60, 180, 30)
+        shot = QPixmap(200, 100)
+        shot.fill(QColor('#ffffff'))
+        painter = QPainter(shot)
+        painter.fillRect(0, 50, 200, 50, QColor('#101010'))      # a white page above, a dark program below
+        painter.end()
+        plain = QWidget()                                         # on a window that paints no words of its own
+        for dark in (True, False):
+            with mock.patch.object(suitetheme, 'glass_on', return_value=True), \
+                    mock.patch.object(suitetheme, 'is_dark', return_value=dark), \
+                    mock.patch.object(suitetheme, '_lens_for', return_value=shot):
+                window._suite_words = None
+                self.assertFalse(suitetheme.words(top, QRectF(top.rect())).light, 'dark words over the white page')
+                self.assertTrue(suitetheme.words(bottom, QRectF(bottom.rect())).light, 'light over the dark program')
+                over_white, over_dark = suitetheme.colors_at(top), suitetheme.colors_at(bottom)
+                self.assertEqual(suitetheme.colors_at(plain), suitetheme.colors())
+            white = suitetheme._relative(QColor('#ffffff'))
+            for c in (over_white,):
+                self.assertGreaterEqual(suitetheme._contrast(suitetheme._relative(c.dim), white * 0.8), 3,
+                                        'a dim name still reads over white')
+            self.assertLess(suitetheme._relative(over_white.text), 0.1)
+            self.assertGreater(suitetheme._relative(over_dark.text), 0.8)
+            self.assertEqual(over_white.border.black() > 0, True)
+
     def test_a_shot_is_made_into_glass_the_same_on_either_thread(self):
         m = suitetheme._MARGIN
         shot = self.shot(200 + 2 * m, 120 + 2 * m)
