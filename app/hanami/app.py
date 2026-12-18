@@ -1202,8 +1202,10 @@ class Controller(QObject):
         name = catalog.VOICE.name
         if name in self.jobs or self._cable_busy:
             return
-        if action == 'install':
-            self.install_app(name)
+        if action in ('install', 'update'):
+            self.install_app(name)                  # (an update is put in as an install is)
+        elif action == 'check':
+            self.check_releases()
         elif action == 'remove':
             if self.settings.voice_on:
                 self.settings.voice_on = False
@@ -1228,8 +1230,15 @@ class Controller(QObject):
                 busy = f'Downloading noise suppression…  {job.done / 1e6:.0f} of {job.total / 1e6:.0f} MB'
             if job.phase in ('download', 'unpack') and job.total:
                 fraction = job.done / job.total
-        self.settings_window.show_module(voice.installed(), busy, fraction, self.problems.get(name, ''),
-                                         self.settings.installed(name) is not None, bool(self._cable_busy))
+        installed = voice.installed()
+        version = self.version_of(name, voice.engine_exe()) if installed else ''
+        latest = self.latest.get(name)
+        newer = latest.version if installed and self.update_available(name) else ''
+        told = bool(version and latest is not None and not releases.is_newer(latest.version, version))
+        self.settings_window.show_module(installed, busy, fraction, self.problems.get(name, ''),
+                                         self.settings.installed(name) is not None, bool(self._cable_busy),
+                                         version=version, newer=newer, checking=self._checking,
+                                         latest=told)
 
     # VB-CABLE
 
@@ -1483,7 +1492,9 @@ class Controller(QObject):
     def _version_read(self, name: str, key: tuple, version: str) -> None:
         self._reading.discard(key)
         self._versions[key] = version
-        if self.window is not None:                             # its card alone
+        if catalog.find(name).module:                           # its Settings page alone
+            self._show_voice_module()
+        elif self.window is not None:                           # its card alone
             self.window.cards[name].show_state(self.card_state(name))
 
     def built_here(self, name: str) -> Path | None:
@@ -1529,6 +1540,7 @@ class Controller(QObject):
         self._checking = True
         self._show_checked()
         self._update_window()
+        self._show_voice_module()
         apps = list(catalog.SUITE) + list(catalog.MODULES) + [catalog.HANAMI]
         exes = self._unrecorded_exes([app.name for app in catalog.SUITE + catalog.MODULES])
 
@@ -1620,6 +1632,7 @@ class Controller(QObject):
                               icons.app_icon(), 6000)
         self._update_window()
         self._show_checked()
+        self._show_voice_module()
 
     def _auto_update(self) -> None:
         """With updates installing by themselves: each app Hanami installed that has a newer
@@ -2310,6 +2323,8 @@ class Controller(QObject):
     def _newer_names(self) -> list[str]:
         """What the last look found, as names and versions."""
         out = [f'{app.name} {self.latest[app.name].version}' for app in catalog.SUITE if self.update_available(app.name)]
+        out += [f'noise suppression {self.latest[module.name].version}' for module in catalog.MODULES
+                if self.update_available(module.name)]
         mine = self.latest.get(catalog.HANAMI.name)
         if mine and releases.is_newer(mine.version, __version__):
             out.append(f'Hanami {mine.version}')
