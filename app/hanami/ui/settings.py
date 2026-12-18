@@ -435,7 +435,7 @@ class SettingsWindow(QWidget):
 
     def _noise(self, on: bool, mic: str, level: int) -> QWidget:
         """Noise suppression - a module Hanami downloads (app.py, catalog.VOICE). Not installed, the page
-        is only its status and Install noise suppression; installed, the switch and its choices, then
+        is only its status and Install; installed, the switch and its choices, then
         VB-CABLE (show_module)."""
         page, layout = self._page('Noise suppression', '')
         frame, box = _section('')
@@ -485,7 +485,7 @@ class SettingsWindow(QWidget):
         row.setSpacing(8)
         self.module_status = _label('', wrap=True)
         row.addWidget(self.module_status, 1)
-        self.module_install = QPushButton('Install noise suppression')
+        self.module_install = QPushButton('Install')
         self.module_install.setProperty('role', 'primary')
         self.module_install.clicked.connect(lambda: self.voice_module_asked.emit('install'))
         self.module_remove = QPushButton('Remove noise suppression')
