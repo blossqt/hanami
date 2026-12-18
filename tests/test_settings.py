@@ -2282,7 +2282,7 @@ class NoisePageTests(unittest.TestCase):
         self.assertTrue(w.voice_controls.isHidden() and w.cable_section.isHidden(), 'nothing else')
         self.assertEqual(w.module_status.text(), 'Noise suppression is not installed.')
         self.assertFalse(w.module_install.isHidden())
-        self.assertEqual(w.module_install.text(), 'Install noise suppression')
+        self.assertEqual(w.module_install.text(), 'Install')
         self.assertTrue(w.module_remove.isHidden() and w.module_progress.isHidden() and w.module_problem.isHidden())
         w.module_install.click()
         self.assertEqual(said, ['install'])
