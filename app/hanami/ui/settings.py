@@ -57,7 +57,7 @@ class SettingsWindow(QWidget):
     voice_level_chosen = Signal(int)                # how much noise it takes out: 0 Maximum, 1 Balanced, 2 Light
     voice_wanted = Signal()                         # every second while the page is in sight: its status, please
     cable_asked = Signal(str)                       # VB-CABLE: 'install', 'remove' or 'rename' (its devices)
-    voice_module_asked = Signal(str)                # the noise suppression module: 'install' or 'remove'
+    voice_module_asked = Signal(str)                # the noise suppression module: 'install', 'remove', 'check' or 'update'
     check_now = Signal()
     update_hanami_now = Signal()                    # put the newer Hanami in now, restarting it
     show_page = Signal(str)
@@ -455,13 +455,20 @@ class SettingsWindow(QWidget):
         self.module_install = QPushButton('Install')
         self.module_install.setProperty('role', 'primary')
         self.module_install.clicked.connect(lambda: self.voice_module_asked.emit('install'))
+        # installed: Check for updates, which becomes Update once a newer release is known
+        self.module_update = QPushButton('Check for updates')
+        self.module_update.clicked.connect(
+            lambda: self.voice_module_asked.emit('update' if self.module_update.property('role') else 'check'))
         self.module_remove = QPushButton('Remove')
         self.module_remove.setAccessibleName('Remove noise suppression')
         self.module_remove.clicked.connect(lambda: self.voice_module_asked.emit('remove'))
-        for button in (self.module_install, self.module_remove):
+        for button in (self.module_install, self.module_update, self.module_remove):
             button.setCursor(Qt.PointingHandCursor)
             row.addWidget(button, 0, Qt.AlignRight)     # (at the right, with the status hidden too)
         block.addLayout(row)
+        # installed: what the last look at its releases found (a newer version, up to date)
+        self.module_note = _label('', suitesettings.SMALL, role='dim', wrap=True)
+        block.addWidget(self.module_note)
         # what it is, while it isn't installed: the page had only "not installed" to go on
         self.module_about = _label(voice.ABOUT, suitesettings.SMALL, role='dim', wrap=True)
         block.addWidget(self.module_about)
@@ -507,10 +514,13 @@ class SettingsWindow(QWidget):
         return page
 
     def show_module(self, installed: bool, busy: str = '', fraction: float | None = None, problem: str = '',
-                    removable: bool = False, cable_busy: bool = False) -> None:
+                    removable: bool = False, cable_busy: bool = False, version: str = '', newer: str = '',
+                    checking: bool = False, latest: bool = False) -> None:
         """The noise suppression module as it is: installed or not; while it is installed, updated or
         removed, what is happening (busy) and how far (fraction, None if unknown); what went wrong.
-        removable: Hanami installed it (a build of its own on this PC is not removed from here)."""
+        removable: Hanami installed it (a build of its own on this PC is not removed from here).
+        version: the copy's own ('' if not told); newer: a newer release's, if one is known; checking:
+        GitHub is being asked now; latest: it was asked, and this copy is the newest."""
         self.voice_controls.setVisible(installed)
         self.cable_section.setVisible(installed)
         # installed, its row is the first in Setup; not, it is all the first section holds
@@ -522,12 +532,24 @@ class SettingsWindow(QWidget):
         elif not installed:
             text = voice.NOT_INSTALLED
         else:
-            text = voice.INSTALLED
+            text = voice.installed_line(version)
         self.module_status.setText(text)
+        note = voice.update_line(version, newer, checking, latest) if installed and not busy else ''
+        self.module_note.setText(note)
+        self.module_note.setVisible(bool(note))
         self.module_install.setVisible(not installed and not busy)
         self.module_about.setVisible(not installed and not busy)
         self.module_remove.setVisible(installed and removable and not busy)
         self.module_remove.setEnabled(not cable_busy)
+        update = self.module_update
+        update.setVisible(installed and not busy)
+        update.setText('Update' if newer else 'Check for updates')
+        update.setAccessibleName('Update noise suppression' if newer else 'Check noise suppression for updates')
+        if (update.property('role') or '') != ('primary' if newer else ''):
+            update.setProperty('role', 'primary' if newer else '')
+            update.style().unpolish(update)
+            update.style().polish(update)
+        update.setEnabled(not checking and not cable_busy)
         self.module_progress.setVisible(bool(busy))
         if busy:
             self.module_progress.setRange(0, 1000 if fraction is not None else 0)

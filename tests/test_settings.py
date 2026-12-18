@@ -2321,6 +2321,31 @@ class NoisePageTests(unittest.TestCase):
         self.assertEqual(w.module_status.text(), 'Removing noise suppression…')
         self.assertTrue(w.module_remove.isHidden())
 
+    def test_its_version_and_updates(self):
+        w, said = self.window, []
+        w.voice_module_asked.connect(said.append)
+        w.show_module(True, removable=True, version='1.0.3')
+        self.assertEqual(w.module_status.text(), 'Noise suppression 1.0.3 is installed.')
+        self.assertEqual(w.module_update.text(), 'Check for updates')
+        self.assertFalse(w.module_update.isHidden())
+        self.assertTrue(w.module_note.isHidden(), 'not checked yet: nothing to say')
+        w.module_update.click()
+        w.show_module(True, removable=True, version='1.0.3', checking=True)
+        self.assertEqual(w.module_note.text(), 'Checking for updates…')
+        self.assertFalse(w.module_update.isEnabled(), 'not twice at once')
+        w.show_module(True, removable=True, version='1.0.3', latest=True)
+        self.assertEqual(w.module_note.text(), 'Up to date.')
+        w.show_module(True, removable=True, version='1.0.3', newer='1.0.4')
+        self.assertEqual(w.module_status.text(), 'Noise suppression 1.0.3 is installed.')
+        self.assertEqual(w.module_note.text(), 'Version 1.0.4 is available.')
+        self.assertEqual((w.module_update.text(), w.module_update.property('role')), ('Update', 'primary'))
+        w.module_update.click()
+        self.assertEqual(said, ['check', 'update'])
+        w.show_module(True, 'Installing noise suppression…', removable=True, version='1.0.3', newer='1.0.4')
+        self.assertTrue(w.module_update.isHidden() and w.module_note.isHidden(), 'not while it is put in')
+        w.show_module(False)
+        self.assertTrue(w.module_update.isHidden(), 'nothing to check until it is installed')
+
     def test_controls_say_what_was_chosen(self):
         from hanami import audio
         w, said = self.window, []
@@ -2804,7 +2829,7 @@ class VoiceModuleTests(_Controlled):
         self.assertIn('Installing noise suppression…', shown)
         self.assertFalse(window.voice_controls.isHidden() or window.cable_section.isHidden())
         self.assertFalse(window.module_remove.isHidden())
-        self.assertEqual(window.module_status.text(), 'Noise suppression is installed.')
+        self.assertEqual(window.module_status.text(), f'Noise suppression {version} is installed.')
         self.assertEqual(self.told, [], 'nothing said from the tray: the page shows it')
 
         # Removing: off first, the engine stopped, VB-CABLE left as it is
@@ -2888,6 +2913,43 @@ class VoiceModuleTests(_Controlled):
             self.assertEqual(self.told, [], 'not mentioned from the tray either')
         finally:
             c.settings.update_hanami = update_hanami
+
+    def test_its_version_shows_and_it_can_be_checked_and_updated(self):
+        from unittest import mock
+        from hanami import releases
+        c, name = self.controller, self.module.name
+        self.put_installed('1.1.0')
+        c.show_settings('Noise suppression')
+        window = c.settings_window
+        self.assertEqual(window.module_status.text(), 'Noise suppression 1.1.0 is installed.')
+        self.assertEqual(window.module_update.text(), 'Check for updates')
+        self.assertFalse(window.module_update.isHidden())
+        with mock.patch.object(c, 'check_releases') as check:
+            window.module_update.click()
+        check.assert_called_once_with()
+        asset = releases.Asset('HanamiVoice-1.2.0-win64.zip', 1, '0' * 64, 'https://example.invalid/v.zip')
+        update_hanami = c.settings.update_hanami
+        try:
+            c.settings.update_hanami = False                    # not put in by itself
+            with mock.patch.object(hanami.theme, 'quiet_now', lambda: False):
+                c._releases_checked({name: releases.Release(name, '1.2.0', '', '', asset)})
+        finally:
+            c.settings.update_hanami = update_hanami
+        self.assertEqual(window.module_status.text(), 'Noise suppression 1.1.0 is installed.')
+        self.assertEqual(window.module_note.text(), 'Version 1.2.0 is available.')
+        self.assertEqual(window.module_update.text(), 'Update')
+        self.assertIn('noise suppression 1.2.0', c._newer_names(), 'Settings > Updates names it too')
+        staged = self.root / 'Programs' / 'HanamiVoice.new'
+        staged.mkdir()
+        with mock.patch.object(hanami.installer, 'prepare', lambda app, rel, progress, cancel: staged), \
+                mock.patch.object(hanami.installer, 'finish', lambda *a, **k: ['HanamiVoice.exe']):
+            window.module_update.click()
+            self.assertIn(name, c.jobs)
+            self.assertEqual(c.jobs[name].kind, 'update')
+            self.finish_job()
+        self.assertEqual(window.module_status.text(), 'Noise suppression 1.2.0 is installed.')
+        self.assertEqual(window.module_note.text(), 'Up to date.')
+        self.assertEqual(window.module_update.text(), 'Check for updates')
 
 
 if __name__ == '__main__':
