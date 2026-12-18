@@ -470,6 +470,23 @@ def wait_gone(exe: Path, seconds: float) -> bool:
         time.sleep(0.1)
 
 
+def installed_line(version: str = '') -> str:
+    """The installed module's line in Settings: with its version, when told."""
+    return f'Noise suppression {version} is installed.' if version else INSTALLED
+
+
+def update_line(version: str = '', newer: str = '', checking: bool = False, latest: bool = False) -> str:
+    """The dim line under it: what a look at its releases found (newer: a newer one's version;
+    latest: none newer), or that one is under way."""
+    if checking:
+        return 'Checking for updates…'
+    if newer:
+        return f'Version {newer} is available.'
+    if latest and version:
+        return 'Up to date.'
+    return ''
+
+
 def status_line(on: bool, installed: bool, cable: bool, engine: Engine) -> str:
     """The noise suppression's status, as Settings shows it."""
     if not installed:
