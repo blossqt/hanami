@@ -23,7 +23,7 @@ os.environ.pop('HANAMI_DEV', None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
-from PySide6.QtWidgets import QApplication, QSlider  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QSlider  # noqa: E402
 
 qt = QApplication.instance() or QApplication([])
 
@@ -259,14 +259,15 @@ class GameTests(_Controlled):
         self.game(False)
         self.assertEqual(self.told, [('Clip.mp4', 'Finished')])
 
-    def test_the_games_page_chooses_for_the_suite(self):
+    def test_there_is_no_games_page_nor_animations_switch(self):
         window = SettingsWindow([], False, (True, True, False))
-        window.game_quiet.setChecked(False)
-        self.assertFalse(self.suitetheme.game_quiet_chosen())
-        self.assertFalse(window.download_buttons['pause'].isEnabled(), 'nothing to choose while it is off')
-        window.game_quiet.setChecked(True)
-        window.download_buttons['pause'].click()
-        self.assertEqual(self.suitetheme.game_downloads(), 'pause')
+        titles = [title for _, title in window.PAGES]
+        self.assertNotIn('Games', titles)
+        self.assertFalse(hasattr(window, 'game_quiet') or hasattr(window, 'download_buttons')
+                         or hasattr(window, 'motion'))
+        words = ' '.join(label.text() for label in window.findChildren(QLabel))
+        self.assertNotIn('Animations', words)
+        self.assertNotIn('Keep the suite quiet', words)
 
 
 class GlassClearSettingTests(_Controlled):

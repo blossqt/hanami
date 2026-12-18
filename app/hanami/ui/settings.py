@@ -1,9 +1,8 @@
 """Hanami's settings: starting with Windows, the edge panel (its edge, its tab, what is pinned to
-it), the suite's appearance (light or dark, its animations), keeping quiet for games,
-the sound-output hotkey, noise suppression, updates, and about Hanami.
+it), the suite's appearance (light or dark), the sound-output hotkey, noise suppression, updates, and about Hanami.
 
 The appearance is the whole suite's: what is chosen here is kept for every suite app
-(suitetheme.set_mode, set_motion), and each one running takes it within seconds.
+(suitetheme.set_mode), and each one running takes it within seconds.
 """
 
 from __future__ import annotations
@@ -64,7 +63,7 @@ class SettingsWindow(QWidget):
     show_page = Signal(str)
     open_url = Signal(str)
 
-    PAGES = [('gear', 'General'), ('sidebar', 'Edge panel'), ('palette', 'Appearance'), ('gamepad', 'Games'), ('speaker', 'Sound'),
+    PAGES = [('gear', 'General'), ('sidebar', 'Edge panel'), ('palette', 'Appearance'), ('speaker', 'Sound'),
              ('mic', 'Noise suppression'), ('scan', 'Screen text'), ('refresh', 'Updates'), ('info', 'About')]
 
     def __init__(self, start_with: list[str], starts_with_windows: bool, updates: tuple[bool, bool, bool],
@@ -87,7 +86,7 @@ class SettingsWindow(QWidget):
         made = [self._general(start_with, starts_with_windows),
                 self._edge_panel(panel_edge, tab, list(pinned or []), panel_pages, brightness_on,
                                  panel_buttons, panel_hidden or [], panel_sensitivity),
-                self._appearance(), self._games(), self._sound(*sound, window_sound), self._noise(*voice),
+                self._appearance(), self._sound(*sound, window_sound), self._noise(*voice),
                 self._screen_text(*text),
                 self._updates(*updates), self._about()]
         # Every page scrolls, as the other apps' do: one that didn't gave the window a least height
@@ -349,43 +348,6 @@ class SettingsWindow(QWidget):
                                  'Colours).', suitesettings.SMALL, role='dim', wrap=True))
             layout.addWidget(frame)
 
-        frame, box = _section('Motion')
-        holder, self.motion = _switch('Animations', 'Also off when Windows’ animation effects are off.',
-                                      theme.motion_chosen())
-        self.motion.toggled.connect(theme.set_motion)
-        box.addWidget(holder)
-        layout.addWidget(frame)
-        layout.addStretch(1)
-        return page
-
-    def _games(self) -> QWidget:
-        page, layout = self._page('Games', '')
-        frame, box = _section('While a full-screen game is in front')
-        holder, self.game_quiet = _switch('Keep the suite quiet', 'Notifications are held until the game is no '
-                                          'longer in front.', theme.game_quiet_chosen())
-        self.game_quiet.toggled.connect(self._game_edited)
-        box.addWidget(holder)
-        group, choices = suitesettings.group('Grabbit’s downloads')
-        box.addWidget(group)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self.game_downloads = QButtonGroup(self)
-        self.download_buttons: dict[str, QPushButton] = {}
-        for name, title in theme.GAME_DOWNLOADS.items():
-            button = QPushButton(title)
-            button.setCheckable(True)
-            button.setChecked(theme.game_downloads() == name)
-            button.setCursor(Qt.PointingHandCursor)
-            button.clicked.connect(lambda _, n=name: theme.set_game_downloads(n))
-            self.game_downloads.addButton(button)
-            self.download_buttons[name] = button
-        row.addWidget(suitesettings.Segmented(list(self.download_buttons.values())))
-        row.addStretch(1)
-        choices.addLayout(row)
-        box.addWidget(_label('Slow down limits them to 1 MB/s download and 64 KB/s upload.', suitesettings.SMALL,
-                             role='dim', wrap=True))
-        self._game_edited(theme.game_quiet_chosen(), save=False)
-        layout.addWidget(frame)
         layout.addStretch(1)
         return page
 
@@ -772,12 +734,6 @@ class SettingsWindow(QWidget):
             self.startup_changed.emit(self.startup.isChecked(),
                                       [name for name, check in self.start_with.items() if check.isChecked()])
 
-    def _game_edited(self, on: bool, save: bool = True) -> None:
-        if save:
-            theme.set_game_quiet(on)
-        for button in self.download_buttons.values():
-            button.setEnabled(on)
-
     def _panel_edited(self, *_, emit: bool = True) -> None:
         on = self.panel_on.isChecked()
         for button in [*self.edge_buttons.values(), *self.tab_sliders.values(), *self.button_switches.values(),
@@ -996,17 +952,10 @@ class SettingsWindow(QWidget):
         self.check_button.setEnabled(not checking)
 
     def _appearance_changed(self) -> None:
-        """The look, light or dark, or the animations changed (here, or in another copy): the
-        choices show it."""
+        """The look, or light or dark, changed (here, or in another copy): the choices show it."""
         try:
             for name, button in self.mode_buttons.items():
                 button.setChecked(theme.mode() == name)
-            if self.motion.isChecked() != theme.motion_chosen():
-                self.motion.blockSignals(True)
-                self.motion.setChecked(theme.motion_chosen())
-                self.motion.blockSignals(False)
-            for name, button in self.download_buttons.items():
-                button.setChecked(theme.game_downloads() == name)
             for line in self.findChildren(QLabel, 'about'):
                 _indent(line)
             self._show_credit()
