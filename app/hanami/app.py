@@ -66,7 +66,12 @@ WARM_SETTINGS_AFTER = 1500       # ms after that: Settings, made the same way (_
 WARM_AFTER = 3000                # ms after Hanami starts: what windows set up the first time they show (_warm_up)
 VOICE_AFTER = 4000               # ms after Hanami starts: noise suppression, if it is on (once the tray is up)
 VOICE_WATCH = 2000               # ms between looks at the noise suppression's engine, while it is on
+# What the noise suppression module's Settings page says while it is installed, updated or removed
+MODULE_BUSY = {'download': 'Downloading noise suppression…', 'unpack': 'Unpacking noise suppression…',
+               'check': 'Verifying noise suppression…', 'quit': 'Stopping noise suppression…',
+               'place': 'Installing noise suppression…', 'remove': 'Removing noise suppression…'}
 CABLE_LOOK_EVERY = 5             # seconds (status ticks) between looks at VB-CABLE while its page is in sight
+RENAME_EVERY = 60.0              # s between tries at naming VB-CABLE's endpoints without administrator permission
 
 
 class Settings:
@@ -90,8 +95,8 @@ class Settings:
         self._store.setValue('startup/apps', json.dumps(names))
 
     def exe(self, name: str) -> Path | None:
-        """Where an app is: as set by hand, else where Hanami installed it, else its own build."""
-        app = catalog.BY_NAME[name]
+        """Where an app (or a module) is: as set by hand, else where Hanami installed it, else its own build."""
+        app = catalog.find(name)
         chosen = str(self._store.value(f'apps/{name}/exe', '') or '')
         for candidate in (Path(chosen) if chosen else None, catalog.installed_exe(app), app.dev_build):
             if candidate is not None and candidate.is_file():
@@ -107,7 +112,7 @@ class Settings:
             record = json.loads(str(self._store.value(f'apps/{name}/installed', '') or 'null'))
         except ValueError:
             return None
-        if not isinstance(record, dict) or not catalog.installed_exe(catalog.BY_NAME[name]).is_file():
+        if not isinstance(record, dict) or not catalog.installed_exe(catalog.find(name)).is_file():
             return None
         return record
 
@@ -356,6 +361,27 @@ class Settings:
     def cable_pending(self, action: str) -> None:
         self._store.setValue('voice/cable_pending', json.dumps([action, voice.boot_time()] if action else None))
 
+    @property
+    def cable_rename(self) -> str:
+        """VB-CABLE's endpoints, installed through Hanami: 'wanted' (to be named Hanami Microphone and
+        Hanami Microphone Feed once they are there), 'ask' (they need administrator permission: Settings
+        offers it), 'done' - or '' (VB-CABLE not installed through Hanami, or removed: left as it is).
+        One installed by Hanami 0.1.110, which did not name them, is 'wanted'."""
+        value = str(self._store.value('voice/cable_rename', '') or '')
+        if value in ('wanted', 'ask', 'done'):
+            return value
+        if self._store.contains('voice/cable_rename'):
+            return ''
+        try:
+            stored = json.loads(str(self._store.value('voice/cable_pending', 'null')))
+        except ValueError:
+            stored = None
+        return 'wanted' if isinstance(stored, list) and stored[:1] == ['install'] else ''
+
+    @cable_rename.setter
+    def cable_rename(self, value: str) -> None:
+        self._store.setValue('voice/cable_rename', value if value in ('wanted', 'ask', 'done') else 'none')
+
     def set_sound(self, on: bool, hotkey: str) -> None:
         self._store.setValue('sound/hotkey_on', 'true' if on else 'false')
         self._store.setValue('sound/hotkey', hotkey)
@@ -400,8 +426,9 @@ class _Bridge(QObject):
                                                   # muted, the volume (_AudioPoll)
     version_read = Signal(str, object, str)   # the app, (its exe, when that was changed), the version stamped in it
     sensors_known = Signal(object, str)       # Hanami Sensors as it is (sensors.State), what went wrong ('' if nothing)
-    cable_done = Signal(str, str)             # VB-CABLE's setup: what it was asked, what it answered (voice.run_setup)
-    cable_known = Signal(bool, str)           # VB-CABLE is installed or not, what went wrong ('' if nothing)
+    cable_done = Signal(str, int)             # VB-CABLE's helper: what it was asked, its answer (voice.run_helper)
+    cable_known = Signal(bool, bool, str)     # VB-CABLE is installed, its endpoints are renamed, what went wrong
+    cable_renamed = Signal(int)               # VB-CABLE's endpoints named without administrator permission: the answer
     leftovers_cleared = Signal()
     sound_moved = Signal()                    # Windows said the sound changed elsewhere (audio.watch)
     sound_done = Signal(object, object, object)   # what to do next, what the sound's work gave, what went wrong
@@ -578,9 +605,15 @@ class Controller(QObject):
         self._voice_watch.timeout.connect(self._watch_voice)
         self._cable_busy = ''                       # what VB-CABLE's setup is doing, while it runs
         self._cable_present: bool | None = None     # VB-CABLE's input is there: None until looked at
+        self._cable_renamed = False                 # its endpoints are named Hanami Microphone (Feed)
+        self._renaming = False                      # they are being named, without administrator permission
+        self._rename_tried = -RENAME_EVERY          # when that was last tried (time.monotonic())
         self._voice_ticks = 0
         self._bridge.cable_done.connect(self._cable_done)
         self._bridge.cable_known.connect(self._cable_known)
+        self._bridge.cable_renamed.connect(self._cable_renamed_quietly)
+        if self.settings.voice_on and not voice.installed():
+            self.settings.voice_on = False          # on, with the module gone: off, and Settings says why
         self._clearing = False                      # an update's leftovers being cleared away
         self._tray_shape = None                     # what the tray menu was last made of
         self._tray_stale = False                    # it has changed while open: made again once it closes
@@ -674,6 +707,8 @@ class Controller(QObject):
         QTimer.singleShot(WARM_AFTER, self._warm_up)
         if self.settings.voice_on:
             QTimer.singleShot(VOICE_AFTER, self._voice_start)
+        if self.settings.cable_rename == 'wanted' and voice.installed():
+            QTimer.singleShot(VOICE_AFTER, self._look_at_cable)     # VB-CABLE's endpoints: named, if there now
         if not self.settings.set_up and getattr(sys, 'frozen', False):
             self.settings.set_up = True
             QTimer.singleShot(1000, self._add_to_start_menu)
@@ -1102,8 +1137,9 @@ class Controller(QObject):
     # ------------------------------------------------------------------ noise suppression
 
     def _voice_start(self) -> None:
-        """Start the engine, if noise suppression is on and this build has it - and watch it."""
-        if self._quitting or not self.settings.voice_on or not self.voice.available():
+        """Start the engine, if noise suppression is on and its module is here - and watch it."""
+        if self._quitting or not self.settings.voice_on or not self.voice.available() \
+                or catalog.VOICE.name in self.jobs:
             return
         self.voice.start(self.settings.voice_level, self.settings.voice_mic[0])
         self._voice_watch.start()
@@ -1144,66 +1180,145 @@ class Controller(QObject):
         if self.settings_window is None:
             return
         self._voice_ticks += 1
-        if self._cable_present is None or self._voice_ticks % CABLE_LOOK_EVERY == 0:
+        installed = self.voice.available()
+        if installed and (self._cable_present is None or self._voice_ticks % CABLE_LOOK_EVERY == 0):
             self._look_at_cable()
-        if self._cable_present is None:
+        if installed and self._cable_present is None:
             return
-        bundled = self.voice.available()
         on = self.settings.voice_on
         try:
-            line = voice.status_line(on, bundled, self._cable_present, self.voice)
+            line = voice.status_line(on, installed, bool(self._cable_present), self.voice)
         except Exception:  # noqa: BLE001 - shown as it was
             traceback.print_exc()
             return
-        self.settings_window.show_voice(line, bundled and self._cable_present)
+        self.settings_window.show_voice(line, installed and bool(self._cable_present))
+
+    # The module (catalog.VOICE): installed, updated and removed as an app is (install_app, _Job),
+    # shown only on its Settings page.
+
+    def _voice_module_asked(self, action: str) -> None:
+        """Settings' Install noise suppression ('install') or Remove noise suppression ('remove').
+        Removing turns it off and stops the engine first; VB-CABLE stays (Remove VB-CABLE removes it)."""
+        name = catalog.VOICE.name
+        if name in self.jobs or self._cable_busy:
+            return
+        if action == 'install':
+            self.install_app(name)
+        elif action == 'remove':
+            if self.settings.voice_on:
+                self.settings.voice_on = False
+                if self.settings_window is not None:
+                    self.settings_window.set_voice_on(False)
+            self._voice_stop()
+            self.uninstall_app(name, ask=False)
+        self._show_voice_module()
+
+    def _show_voice_module(self) -> None:
+        """The module as it is, on its Settings page: installed or not, an install or removal under
+        way (with its progress), what went wrong."""
+        if self.settings_window is None:
+            return
+        name = catalog.VOICE.name
+        job = self.jobs.get(name)
+        busy = ''
+        fraction = None
+        if job is not None:
+            busy = MODULE_BUSY['remove'] if job.kind == 'uninstall' else MODULE_BUSY.get(job.phase, MODULE_BUSY['place'])
+            if job.phase == 'download' and job.total:
+                busy = f'Downloading noise suppression…  {job.done / 1e6:.0f} of {job.total / 1e6:.0f} MB'
+            if job.phase in ('download', 'unpack') and job.total:
+                fraction = job.done / job.total
+        self.settings_window.show_module(voice.installed(), busy, fraction, self.problems.get(name, ''),
+                                         self.settings.installed(name) is not None, bool(self._cable_busy))
+
+    # VB-CABLE
 
     def _cable_asked(self, action: str) -> None:
-        """Install or remove VB-CABLE: its setup, run as administrator - Windows asks first - on a
-        thread of its own, as it is waited for. Noise suppression goes off before it is removed."""
-        if self._cable_busy:
+        """Install, remove or rename VB-CABLE ('install', 'remove', 'rename'): HanamiVoice.exe run as
+        administrator - Windows asks first - on a thread of its own, as it is waited for. Noise
+        suppression goes off before it is removed."""
+        if self._cable_busy or catalog.VOICE.name in self.jobs:
             return
         if action == 'remove' and self.settings.voice_on:
             self.settings.voice_on = False
             self._voice_stop()
             if self.settings_window is not None:
                 self.settings_window.set_voice_on(False)
-        self._cable_busy = 'Removing VB-CABLE.' if action == 'remove' else 'Installing VB-CABLE.'
+        self._cable_busy = {'remove': 'Removing VB-CABLE.', 'rename': 'Renaming the VB-CABLE devices.'}.get(
+            action, 'Installing VB-CABLE.')
         self._show_cable()
-        threading.Thread(target=lambda: self._bridge.cable_done.emit(action, voice.run_setup(action)),
+        self._show_voice_module()
+        threading.Thread(target=lambda: self._bridge.cable_done.emit(action, voice.run_helper(action)),
                          name='hanami-vbcable-setup', daemon=True).start()
 
-    def _cable_done(self, action: str, answer: str) -> None:
+    def _cable_done(self, action: str, code: int) -> None:
         self._cable_busy = ''
+        answer = voice.helper_message(action, code)
         problem = ''
-        if answer in (voice.RESTART_INSTALL, voice.RESTART_REMOVE):
+        if action == 'install' and code in (voice.DONE, voice.NOT_NAMED):
             self.settings.cable_pending = action
+            # named now, or once its endpoints are there (at the next start, without asking: _cable_known)
+            self.settings.cable_rename = 'done' if code == voice.DONE else 'wanted'
             self._say('Hanami', answer, icons.app_icon())
+        elif action == 'remove' and code == voice.DONE:
+            self.settings.cable_pending = action
+            self.settings.cable_rename = ''
+            self._say('Hanami', answer, icons.app_icon())
+        elif action == 'rename' and code == voice.DONE:
+            self.settings.cable_rename = 'done'
         elif answer:
             problem = answer
             self._say('Hanami', answer, icons.app_icon())
         self._look_at_cable(problem)
+        self._show_voice_module()
 
     def _look_at_cable(self, problem: str = '') -> None:
         def look():
             try:
-                self._bridge.cable_known.emit(voice.cable_installed(), problem)
+                installed, renamed = voice.cable_state()
+                self._bridge.cable_known.emit(installed, renamed, problem)
             except Exception:  # noqa: BLE001 - left as it was shown
                 traceback.print_exc()
         threading.Thread(target=look, name='hanami-vbcable-state', daemon=True).start()
 
-    def _cable_known(self, installed: bool, problem: str) -> None:
+    def _cable_known(self, installed: bool, renamed: bool, problem: str) -> None:
         first = self._cable_present is None
         self._cable_present = installed
+        self._cable_renamed = renamed
+        if installed and renamed and self.settings.cable_rename in ('wanted', 'ask'):
+            self.settings.cable_rename = 'done'
         self._show_cable(problem)
         if first:
             self._voice_wanted()
+        self._rename_quietly()
+
+    def _rename_quietly(self) -> None:
+        """VB-CABLE installed through Hanami, its endpoints there and not yet named: named without
+        administrator permission (voice.rename_cable), at most once a minute. Refused, Settings offers
+        Rename VB-CABLE devices instead."""
+        if not self._cable_present or self._cable_renamed or self._renaming or self._cable_busy \
+                or self.settings.cable_rename != 'wanted' or not voice.installed() \
+                or catalog.VOICE.name in self.jobs or time.monotonic() - self._rename_tried < RENAME_EVERY:
+            return
+        self._renaming, self._rename_tried = True, time.monotonic()
+        threading.Thread(target=lambda: self._bridge.cable_renamed.emit(voice.rename_cable()),
+                         name='hanami-vbcable-rename', daemon=True).start()
+
+    def _cable_renamed_quietly(self, code: int) -> None:
+        self._renaming = False
+        if code == voice.DONE:
+            self.settings.cable_rename = 'done'
+        elif code in (voice.ACCESS_DENIED, voice.NAME_FAILED):
+            self.settings.cable_rename = 'ask'
+        self._look_at_cable()                       # (NOT_NAMED: not there yet - tried again later)
 
     def _show_cable(self, problem: str | None = None) -> None:
         if self.settings_window is None or (self._cable_present is None and not self._cable_busy):
             return                                  # (not looked at yet: shown once it is)
         if problem is None:
             problem = self.settings_window.cable_problem.text() if not self.settings_window.cable_problem.isHidden() else ''
-        cable = voice.Cable(bool(self._cable_present), voice.cable_bundled(), self.settings.cable_pending)
+        cable = voice.Cable(bool(self._cable_present), voice.cable_bundled(), self.settings.cable_pending,
+                            self._cable_renamed, self.settings.cable_rename == 'ask')
         self.settings_window.show_cable(cable, self._cable_busy, problem)
 
     def _pages_changed(self, names: list) -> None:
@@ -1307,7 +1422,7 @@ class Controller(QObject):
         if exe is None:
             return ''
         record = self.settings.installed(name)
-        if record and exe == catalog.installed_exe(catalog.BY_NAME[name]):
+        if record and exe == catalog.installed_exe(catalog.find(name)):
             return str(record.get('version') or '')
         try:
             key = (str(exe), exe.stat().st_mtime)
@@ -1375,7 +1490,7 @@ class Controller(QObject):
         """The folder of this PC's own build of an app, which Hanami didn't install and updates
         where it is. Not a copy pointed to by hand. (An app with an updater of its own - Grabbit,
         Homework Hub - is offered its updates too, but not put in by itself: _auto_update.)"""
-        app = catalog.BY_NAME[name]
+        app = catalog.find(name)
         exe = self.settings.exe(name)
         if exe is None or exe != app.dev_build or self.settings.installed(name):
             return None
@@ -1414,8 +1529,8 @@ class Controller(QObject):
         self._checking = True
         self._show_checked()
         self._update_window()
-        apps = list(catalog.SUITE) + [catalog.HANAMI]
-        exes = self._unrecorded_exes([app.name for app in catalog.SUITE])
+        apps = list(catalog.SUITE) + list(catalog.MODULES) + [catalog.HANAMI]
+        exes = self._unrecorded_exes([app.name for app in catalog.SUITE + catalog.MODULES])
 
         def work():
             results = {}
@@ -1489,7 +1604,7 @@ class Controller(QObject):
             if isinstance(result, releases.Release):
                 self.latest[name] = result
                 self.problems.pop(name, None)
-            elif name in catalog.BY_NAME and name not in self.jobs:
+            elif catalog.known(name) and name not in self.jobs:
                 # A failed check only matters for an app that isn't here: one
                 # that is keeps working, and is checked again later.
                 self.problems[name] = result if self.settings.exe(name) is None else ''
@@ -1514,6 +1629,12 @@ class Controller(QObject):
         newer = self.hanami_update()
         if self.settings.update_hanami and newer is not None and newer.version != self._self_update_failed:
             self.update_hanami(asked=False)
+        # The modules are parts of Hanami: updated as it is (Update Hanami by itself), quietly - the
+        # engine is stopped for the swap and started again (_when_quit, _job_finished).
+        for module in catalog.MODULES:
+            if self.settings.update_hanami and self.update_available(module.name) and module.name not in self.jobs \
+                    and not self._cable_busy:
+                self.install_app(module.name)
         if not self.settings.auto_update:
             return
         for app in catalog.SUITE:
@@ -1742,7 +1863,7 @@ class Controller(QObject):
         """Is a program running from the app's install folder? Another copy, such as
         a build of it elsewhere, doesn't stand in an install's way."""
         job = self.jobs.get(name)
-        home = job.home if job is not None and job.home is not None else catalog.install_dir(catalog.BY_NAME[name])
+        home = job.home if job is not None and job.home is not None else catalog.install_dir(catalog.find(name))
         folder = os.path.normcase(str(home)) + os.sep
         return any(path.startswith(folder) for path in win32.running_programs())
 
@@ -1752,6 +1873,17 @@ class Controller(QObject):
             return
         if not self._holding(job.name):
             then(job)
+            return
+        if catalog.find(job.name).module:
+            # The engine runs from the module's folder: stopped, and started again once it is put in
+            if job.waited == 0:
+                self._voice_stop()
+            elif job.waited >= QUIT_WAIT:
+                self._job_finished(job.name, 'Noise suppression did not stop. Restart Hanami and try again.')
+                return
+            job.waited += 0.5
+            self._show_voice_module()
+            QTimer.singleShot(500, lambda: (self._refresh(), self._when_quit(job, then)))
             return
         if job.waited == 0 and job.name in self.host.members:
             self.host.click(job.name, 'quit')
@@ -1766,7 +1898,7 @@ class Controller(QObject):
         QTimer.singleShot(500, lambda: (self._refresh(), self._when_quit(job, then)))
 
     def _download(self, job: _Job) -> None:
-        app = catalog.BY_NAME[job.name]
+        app = catalog.find(job.name)
         record = self.settings.installed(job.name) or {}
         previous = list(record.get('files') or [])
         known = self.latest.get(job.name)
@@ -1806,14 +1938,16 @@ class Controller(QObject):
                 self._job_finished(name, 'Cancelled.')
             return
         job.staged = staged
-        job.restart = job.kind == 'install' or self._holding(name)
+        job.restart = (job.kind == 'install' or self._holding(name)) and not catalog.find(name).module
         job.phase = 'quit'
         self._when_quit(job, self._place)
 
     def _place(self, job: _Job) -> None:
-        app = catalog.BY_NAME[job.name]
+        app = catalog.find(job.name)
         job.phase = 'place'
         self._update_window()
+        if app.module:
+            self._show_voice_module()
 
         def work():
             try:
@@ -1826,10 +1960,12 @@ class Controller(QObject):
         threading.Thread(target=work, name=f'hanami-place-{app.name}', daemon=True).start()
 
     def _remove(self, job: _Job) -> None:
-        app = catalog.BY_NAME[job.name]
+        app = catalog.find(job.name)
         files = list((self.settings.installed(job.name) or {}).get('files') or [])
         job.phase = 'remove'
         self._update_window()
+        if app.module:
+            self._show_voice_module()
 
         def work():
             try:
@@ -1846,7 +1982,9 @@ class Controller(QObject):
         job = self.jobs.get(name)
         if job is not None:
             job.phase, job.done, job.total = phase, done, total
-            if self.window is not None:                     # its card alone
+            if catalog.find(name).module:
+                self._show_voice_module()
+            elif self.window is not None:                   # its card alone
                 self.window.cards[name].show_state(self.card_state(name))
 
     def _job_finished(self, name: str, result) -> None:
@@ -1855,11 +1993,22 @@ class Controller(QObject):
             return
         if isinstance(result, str) and job.staged is not None:
             installer.throw_away(job.staged)                # a checked new version that never went in
+        module = catalog.find(name).module
         if isinstance(result, str):
             self.problems[name] = '' if result == 'Cancelled.' else result
+            if module:
+                self._voice_start()                         # (if on: the update did not go in, the old one goes on)
         elif job.kind == 'uninstall':
             self.settings.set_installed(name, None)
             self.problems.pop(name, None)
+        elif module:
+            # A part of Hanami: nothing said (its page shows it), and the engine started again if it ran
+            version = (job.release or self.latest[name]).version
+            if job.home is None:
+                self.settings.set_installed(name, version, result)
+            self.settings.set_told(name, version)
+            self.problems.pop(name, None)
+            self._voice_start()                             # (if it is on)
         else:
             # The version that went in, not the newest known now: a check during the job (0.5.70
             # out while 0.5.67 downloaded) had 0.5.67 recorded as 0.5.70, and 0.5.70 never offered.
@@ -1873,6 +2022,10 @@ class Controller(QObject):
             if job.restart and not DEV:
                 # A new install opens; an update starts again in the tray, as it was (the user's wish)
                 self.open_app(name, startup=job.kind != 'install')
+        if module:
+            self._show_voice_module()
+            self._cable_present = None                  # (looked at again, with the module as it is now)
+            self._voice_wanted()
         self._refresh()
         self._changed()
 
@@ -2073,6 +2226,7 @@ class Controller(QObject):
         self.settings_window.voice_level_chosen.connect(self._voice_level_chosen)
         self.settings_window.voice_wanted.connect(self._voice_wanted)
         self.settings_window.cable_asked.connect(self._cable_asked)
+        self.settings_window.voice_module_asked.connect(self._voice_module_asked)
         self.settings_window.brightness_changed.connect(self._brightness_changed)
         self.settings_window.buttons_changed.connect(self._buttons_changed)
         self.settings_window.updates_changed.connect(self._updates_changed)
@@ -2093,8 +2247,10 @@ class Controller(QObject):
         self.settings_window.show_monitors(None if self._monitors is None else [m.name for m in self._monitors])
         self._sound.do(audio.outputs, self._settings_outputs)      # Windows' outputs: listed on the sound's thread
         self._sound.do(voice.microphones, self._settings_mics)    # microphones, likewise
+        self._show_voice_module()
         self._show_cable()
-        self._look_at_cable()
+        if voice.installed():
+            self._look_at_cable()
         self.settings_window.show_sound_problem(self.sound_problem)
         self.settings_window.show_text_problem(self.text_problem)
         self._show_checked()

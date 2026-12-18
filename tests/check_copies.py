@@ -20,7 +20,8 @@ Written once, here in Hanami, and copied into each app:
     suiteweb.py     Grabbit and Dropshift: a site's full-size picture, and its robot check
     release kit     build\\release.py, release.ps1 and ed25519.py: publishing a
                     release Hanami will install (apps without a release
-                    process of their own - Grabbit and Homework Hub have theirs)
+                    process of their own - Grabbit and Homework Hub have theirs -
+                    and HanamiVoice, the noise suppression module)
 
 docs/adding-an-app.md says where a new app's copies go.
 """
@@ -42,8 +43,10 @@ KEYGLOW = DOCUMENTS / 'Keyglow' / 'app' / 'keyglow'
 # the package itself, not in ui\.
 DOCKLINE_ROOT = DOCUMENTS / 'Dockline'
 DOCKLINE = DOCKLINE_ROOT / 'app' / 'dockline'
+# HanamiVoice: Hanami's noise suppression module (C++, no Qt), released with the kit unchanged - its
+# version is kept in app\hanamivoice\__init__.py, where release.py reads an app's.
 RELEASED_BY_THE_KIT = [DOCUMENTS / 'Keytap' / 'build', DOCUMENTS / 'Dropshift' / 'build', DOCUMENTS / 'Keyglow' / 'build',
-                       DOCKLINE_ROOT / 'build']
+                       DOCKLINE_ROOT / 'build', DOCUMENTS / 'HanamiVoice' / 'build']
 
 COPIES = {
     ROOT / 'app' / 'hanami' / 'suitelink.py': QT_APPS + [KEYGLOW, DOCKLINE, DOCUMENTS / 'homework-hub'],

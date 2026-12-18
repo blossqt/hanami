@@ -14,10 +14,10 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
-                               QGridLayout, QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QPushButton,
-                               QSlider, QVBoxLayout, QWidget)
+                               QGridLayout, QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QProgressBar,
+                               QPushButton, QSlider, QVBoxLayout, QWidget)
 
-from .. import __version__
+from .. import __version__, voice
 from ..catalog import SUITE
 from . import icons, suitesettings, theme
 from .suitesettings import glyph_font  # noqa: F401 - the icon font, read once in the warm-up (app.py)
@@ -57,7 +57,8 @@ class SettingsWindow(QWidget):
     voice_mic_chosen = Signal(str, str)             # its microphone: the endpoint's id ('' for Windows' default), its name
     voice_level_chosen = Signal(int)                # how much noise it takes out: 0 Maximum, 1 Balanced, 2 Light
     voice_wanted = Signal()                         # every second while the page is in sight: its status, please
-    cable_asked = Signal(str)                       # VB-CABLE's setup: 'install' or 'remove'
+    cable_asked = Signal(str)                       # VB-CABLE: 'install', 'remove' or 'rename' (its devices)
+    voice_module_asked = Signal(str)                # the noise suppression module: 'install' or 'remove'
     check_now = Signal()
     update_hanami_now = Signal()                    # put the newer Hanami in now, restarting it
     show_page = Signal(str)
@@ -433,11 +434,18 @@ class SettingsWindow(QWidget):
         return page
 
     def _noise(self, on: bool, mic: str, level: int) -> QWidget:
+        """Noise suppression - a module Hanami downloads (app.py, catalog.VOICE). Not installed, the page
+        is only its status and Install noise suppression; installed, the switch and its choices, then
+        VB-CABLE (show_module)."""
         page, layout = self._page('Noise suppression', '')
         frame, box = _section('')
+        self.voice_controls = QWidget()             # shown once the module is installed
+        controls = QVBoxLayout(self.voice_controls)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(box.spacing())
         holder, self.voice_on = _switch('Noise suppression', '', on)
         self.voice_on.toggled.connect(self.voice_toggled)
-        box.addWidget(holder)
+        controls.addWidget(holder)
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(12)
@@ -466,23 +474,45 @@ class SettingsWindow(QWidget):
         grid.addWidget(_label('Noise reduction'), 1, 0)
         grid.addWidget(suitesettings.Segmented(self.level_buttons), 1, 1, Qt.AlignLeft)
         grid.setColumnStretch(2, 1)
-        box.addLayout(grid)
+        controls.addLayout(grid)
         self.voice_status = _label('', wrap=True)
-        box.addWidget(self.voice_status)
-        box.addWidget(_label('In Discord and other apps, select CABLE Output (VB-Audio Virtual Cable) as the '
-                             'microphone and turn off their noise suppression.', suitesettings.SMALL, role='dim',
-                             wrap=True))
+        controls.addWidget(self.voice_status)
+        self.voice_hint = _label(voice.hint(False), suitesettings.SMALL, role='dim', wrap=True)
+        controls.addWidget(self.voice_hint)
+        box.addWidget(self.voice_controls)
+        # The module: its status and Install (not installed), or Remove (installed by Hanami)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.module_status = _label('', wrap=True)
+        row.addWidget(self.module_status, 1)
+        self.module_install = QPushButton('Install noise suppression')
+        self.module_install.setProperty('role', 'primary')
+        self.module_install.clicked.connect(lambda: self.voice_module_asked.emit('install'))
+        self.module_remove = QPushButton('Remove noise suppression')
+        self.module_remove.clicked.connect(lambda: self.voice_module_asked.emit('remove'))
+        for button in (self.module_install, self.module_remove):
+            button.setCursor(Qt.PointingHandCursor)
+            row.addWidget(button, 0, Qt.AlignRight)     # (at the right, with the status hidden too)
+        box.addLayout(row)
+        self.module_progress = QProgressBar()
+        self.module_progress.setTextVisible(False)
+        self.module_progress.setFixedHeight(6)
+        box.addWidget(self.module_progress)
+        self.module_problem = _label('', suitesettings.SMALL, role='error', wrap=True)
+        box.addWidget(self.module_problem)
         layout.addWidget(frame)
-        frame, box = _section('Virtual microphone')
+        self.cable_section, box = _section('Virtual microphone')
         row = QHBoxLayout()
         row.setSpacing(8)
         self.cable_status = _label('', wrap=True)
         row.addWidget(self.cable_status, 1)
         self.cable_install = QPushButton('Install VB-CABLE')
         self.cable_install.clicked.connect(lambda: self.cable_asked.emit('install'))
+        self.cable_rename = QPushButton('Rename VB-CABLE devices')
+        self.cable_rename.clicked.connect(lambda: self.cable_asked.emit('rename'))
         self.cable_remove = QPushButton('Remove VB-CABLE')
         self.cable_remove.clicked.connect(lambda: self.cable_asked.emit('remove'))
-        for button in (self.cable_install, self.cable_remove):
+        for button in (self.cable_install, self.cable_rename, self.cable_remove):
             button.setCursor(Qt.PointingHandCursor)
             button.hide()                           # until VB-CABLE's state is known (show_cable)
             row.addWidget(button)
@@ -496,10 +526,37 @@ class SettingsWindow(QWidget):
         self.cable_credit.setOpenExternalLinks(True)
         self._show_cable_credit()
         box.addWidget(self.cable_credit)
-        layout.addWidget(frame)
+        layout.addWidget(self.cable_section)
 
         layout.addStretch(1)
+        self.show_module(voice.installed())
         return page
+
+    def show_module(self, installed: bool, busy: str = '', fraction: float | None = None, problem: str = '',
+                    removable: bool = False, cable_busy: bool = False) -> None:
+        """The noise suppression module as it is: installed or not; while it is installed, updated or
+        removed, what is happening (busy) and how far (fraction, None if unknown); what went wrong.
+        removable: Hanami installed it (a build of its own on this PC is not removed from here)."""
+        self.voice_controls.setVisible(installed)
+        self.cable_section.setVisible(installed)
+        if busy:
+            text = busy
+        elif not installed:
+            text = voice.NOT_INSTALLED
+        else:
+            text = ''
+        self.module_status.setText(text)
+        self.module_status.setVisible(bool(text))
+        self.module_install.setVisible(not installed and not busy)
+        self.module_remove.setVisible(installed and removable and not busy)
+        self.module_remove.setEnabled(not cable_busy)
+        self.module_progress.setVisible(bool(busy))
+        if busy:
+            self.module_progress.setRange(0, 1000 if fraction is not None else 0)
+            if fraction is not None:
+                self.module_progress.setValue(int(1000 * max(0.0, min(1.0, fraction))))
+        self.module_problem.setText(problem)
+        self.module_problem.setVisible(bool(problem) and not busy)
 
     def _voice_mic_edited(self, *_) -> None:
         if self.voice_mic.signalsBlocked():
@@ -522,33 +579,38 @@ class SettingsWindow(QWidget):
         combo.blockSignals(False)
 
     def show_cable(self, cable, busy: str = '', problem: str = '') -> None:
-        """VB-CABLE as it is (voice.Cable): installed or not, carried by this Hanami or not, waiting
-        for a restart of Windows - and, while its setup runs, that (busy); what went wrong, if it did."""
-        install, remove = self.cable_install, self.cable_remove
+        """VB-CABLE as it is (voice.Cable): installed or not, carried by the module or not, waiting
+        for a restart of Windows, its devices renamed or not - and, while its helper runs, that
+        (busy); what went wrong, if it did."""
+        install, rename, remove = self.cable_install, self.cable_rename, self.cable_remove
         waiting = bool(cable.pending)
         install.setVisible(not cable.installed and not waiting)
+        rename.setVisible(cable.installed and not waiting and cable.rename and not cable.renamed)
         remove.setVisible(cable.installed and not waiting)
         if busy:
             text = busy
         elif cable.pending == 'install':
-            text = 'Restart Windows to finish installing VB-CABLE.'
+            text = voice.RESTART_INSTALL
         elif cable.pending == 'remove':
-            text = 'Restart Windows to finish removing VB-CABLE.'
+            text = voice.RESTART_REMOVE
+        elif cable.installed and cable.rename and not cable.renamed:
+            text = 'VB-CABLE is installed. Its devices were not renamed.'
         elif cable.installed:
             text = 'VB-CABLE is installed.'
         elif not cable.bundled:
-            text = 'Not in this build of Hanami.'
+            text = 'VB-CABLE is not included in this build of noise suppression.'
         else:
             text = 'VB-CABLE is not installed.'
         self.cable_status.setText(text)
-        install.setEnabled(cable.bundled and not busy)
-        remove.setEnabled(cable.bundled and not busy)
+        for button in (install, rename, remove):
+            button.setEnabled(cable.bundled and not busy)
         self.cable_problem.setText(problem)
         self.cable_problem.setVisible(bool(problem))
+        self.voice_hint.setText(voice.hint(cable.installed and cable.renamed))
 
     def show_voice(self, line: str, usable: bool) -> None:
         """The noise suppression's status line - and its switch, which turns it on only once there is
-        VB-CABLE to send it to and an engine in this build (usable). It can always be turned off."""
+        VB-CABLE to send it to and the module is installed (usable). It can always be turned off."""
         self.voice_status.setText(line)
         self.voice_on.setEnabled(usable or self.voice_on.isChecked())
 
