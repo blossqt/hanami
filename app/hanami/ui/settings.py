@@ -397,16 +397,20 @@ class SettingsWindow(QWidget):
 
     def _noise(self, on: bool, mic: str, level: int) -> QWidget:
         """Noise suppression - a module Hanami downloads (app.py, catalog.VOICE). Not installed, the page
-        is only its status and Install; installed, the switch and its choices, then
-        VB-CABLE (show_module)."""
+        is only its status and Install; installed, the switch (its status under its name) and its
+        choices, then Setup: the module and VB-CABLE, each a status with its buttons (show_module)."""
         page, layout = self._page('Noise suppression', '')
-        frame, box = _section('')
+        self.voice_section, self._voice_box = _section('')
+        box = self._voice_box
         self.voice_controls = QWidget()             # shown once the module is installed
         controls = QVBoxLayout(self.voice_controls)
         controls.setContentsMargins(0, 0, 0, 0)
         controls.setSpacing(box.spacing())
-        holder, self.voice_on = _switch('Noise suppression', '', on)
+        # its status is the line under its name, as a setting's line about it (show_voice)
+        holder, self.voice_on = _switch('Noise suppression', ' ', on)
         self.voice_on.toggled.connect(self.voice_toggled)
+        self.voice_status = holder.findChild(QLabel, 'about')
+        self.voice_status.setText('')
         controls.addWidget(holder)
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
@@ -422,7 +426,7 @@ class SettingsWindow(QWidget):
             self.voice_mic.setCurrentIndex(1)
         self.voice_mic.currentIndexChanged.connect(self._voice_mic_edited)
         grid.addWidget(_label('Microphone'), 0, 0)
-        grid.addWidget(self.voice_mic, 0, 1)
+        grid.addWidget(self.voice_mic, 0, 1, Qt.AlignLeft)
         self.voice_levels = QButtonGroup(self)
         self.level_buttons: list[QPushButton] = []
         for index, title in enumerate(('Maximum', 'Balanced', 'Light')):
@@ -437,12 +441,13 @@ class SettingsWindow(QWidget):
         grid.addWidget(suitesettings.Segmented(self.level_buttons), 1, 1, Qt.AlignLeft)
         grid.setColumnStretch(2, 1)
         controls.addLayout(grid)
-        self.voice_status = _label('', wrap=True)
-        controls.addWidget(self.voice_status)
-        self.voice_hint = _label(voice.hint(False), suitesettings.SMALL, role='dim', wrap=True)
-        controls.addWidget(self.voice_hint)
         box.addWidget(self.voice_controls)
-        # The module: its status and Install (not installed), or Remove (installed by Hanami)
+        # The module: its status and Install (not installed: on its own in the first section), or
+        # Remove (installed by Hanami: in Setup, over VB-CABLE, as VB-CABLE's own row is)
+        self.module_block = QWidget()
+        block = QVBoxLayout(self.module_block)
+        block.setContentsMargins(0, 0, 0, 0)
+        block.setSpacing(box.spacing())
         row = QHBoxLayout()
         row.setSpacing(8)
         self.module_status = _label('', wrap=True)
@@ -450,25 +455,32 @@ class SettingsWindow(QWidget):
         self.module_install = QPushButton('Install')
         self.module_install.setProperty('role', 'primary')
         self.module_install.clicked.connect(lambda: self.voice_module_asked.emit('install'))
-        self.module_remove = QPushButton('Remove noise suppression')
+        self.module_remove = QPushButton('Remove')
+        self.module_remove.setAccessibleName('Remove noise suppression')
         self.module_remove.clicked.connect(lambda: self.voice_module_asked.emit('remove'))
         for button in (self.module_install, self.module_remove):
             button.setCursor(Qt.PointingHandCursor)
             row.addWidget(button, 0, Qt.AlignRight)     # (at the right, with the status hidden too)
-        box.addLayout(row)
+        block.addLayout(row)
+        # what it is, while it isn't installed: the page had only "not installed" to go on
+        self.module_about = _label(voice.ABOUT, suitesettings.SMALL, role='dim', wrap=True)
+        block.addWidget(self.module_about)
         self.module_progress = QProgressBar()
         self.module_progress.setTextVisible(False)
         self.module_progress.setFixedHeight(6)
-        box.addWidget(self.module_progress)
+        block.addWidget(self.module_progress)
         self.module_problem = _label('', suitesettings.SMALL, role='error', wrap=True)
-        box.addWidget(self.module_problem)
-        layout.addWidget(frame)
-        self.cable_section, box = _section('Virtual microphone')
+        block.addWidget(self.module_problem)
+        box.addWidget(self.module_block)
+        layout.addWidget(self.voice_section)
+        self.cable_section, self._setup_box = _section('Setup')
+        box = self._setup_box
         row = QHBoxLayout()
         row.setSpacing(8)
         self.cable_status = _label('', wrap=True)
         row.addWidget(self.cable_status, 1)
         self.cable_install = QPushButton('Install VB-CABLE')
+        self.cable_install.setProperty('role', 'primary')   # the step left before the switch turns on
         self.cable_install.clicked.connect(lambda: self.cable_asked.emit('install'))
         self.cable_rename = QPushButton('Rename VB-CABLE devices')
         self.cable_rename.clicked.connect(lambda: self.cable_asked.emit('rename'))
@@ -501,15 +513,19 @@ class SettingsWindow(QWidget):
         removable: Hanami installed it (a build of its own on this PC is not removed from here)."""
         self.voice_controls.setVisible(installed)
         self.cable_section.setVisible(installed)
+        # installed, its row is the first in Setup; not, it is all the first section holds
+        home = self._setup_box if installed else self._voice_box
+        if home.indexOf(self.module_block) < 0:
+            home.insertWidget(0 if installed else home.count(), self.module_block)
         if busy:
             text = busy
         elif not installed:
             text = voice.NOT_INSTALLED
         else:
-            text = ''
+            text = voice.INSTALLED
         self.module_status.setText(text)
-        self.module_status.setVisible(bool(text))
         self.module_install.setVisible(not installed and not busy)
+        self.module_about.setVisible(not installed and not busy)
         self.module_remove.setVisible(installed and removable and not busy)
         self.module_remove.setEnabled(not cable_busy)
         self.module_progress.setVisible(bool(busy))
@@ -568,7 +584,6 @@ class SettingsWindow(QWidget):
             button.setEnabled(cable.bundled and not busy)
         self.cable_problem.setText(problem)
         self.cable_problem.setVisible(bool(problem))
-        self.voice_hint.setText(voice.hint(cable.installed and cable.renamed))
 
     def show_voice(self, line: str, usable: bool) -> None:
         """The noise suppression's status line - and its switch, which turns it on only once there is
