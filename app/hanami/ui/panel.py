@@ -79,6 +79,13 @@ SENSITIVITY_LIMITS = 0, 100
 PREVIEW_FOR = 1500      # ms the box showing where it opens from stays after the sensitivity last moved
 LEAVE = 0.45            # s after the pointer leaves it before it slides away
 WATCH_MS = 30
+# Far from the edge, the pointer needs time to get there, so it is looked at less often - the laptop
+# sleeps between looks (on battery, an idle Hanami woke ~120 times a second, 2026-12-20). Within
+# PACE_NEAR px of the edge, or with the panel out, every WATCH_MS as ever.
+PACE_NEAR = 480         # px from the edge within which the pointer is watched every WATCH_MS
+PACE_MOVING = 60        # ms between looks while it moves, further away
+PACE_STILL = 120        # ms between looks while it has kept still for STILL_AFTER, further away
+STILL_AFTER = 1.0       # s
 TAB_LOOK = 76, 5, 30    # the tab as it comes: its length and thickness (px), how opaque at rest (%)
 TAB_LIMITS = (40, 240), (3, 12), (10, 100)
 TAB_EVERY = 0.4         # s between looks at whether the tab should show, and where
@@ -1313,6 +1320,28 @@ class EdgePanel(QWidget):
         self.moved.emit(self.place)
 
     def _look(self) -> None:
+        self._look_now()
+        self._pace()
+
+    def _pace(self) -> None:
+        """How soon the pointer is looked at again: see PACE_NEAR."""
+        if self._hushed:
+            return                          # _hush keeps it at QUIET_EVERY
+        now, point = time.monotonic(), pointer()
+        if point != getattr(self, '_paced_at', None):
+            self._paced_at, self._moved_at = point, now
+        want = WATCH_MS
+        home = home_screen(self.edge) if self.edge else None
+        if home is not None and not (self.isVisible() or self._dragging or self._tab_dragging
+                                     or self._resting_since is not None):
+            edge_x = home.right() if self.edge == 'right' else home.left()
+            beside = home.top() - PACE_NEAR <= point.y() <= home.bottom() + PACE_NEAR
+            if not beside or abs(point.x() - edge_x) > PACE_NEAR:
+                want = PACE_MOVING if now - getattr(self, '_moved_at', 0.0) < STILL_AFTER else PACE_STILL
+        if self._watch.interval() != want:
+            self._watch.setInterval(want)
+
+    def _look_now(self) -> None:
         now = time.monotonic()
         if self._hushed:                        # a game in front: only whether it has gone
             self._show_tab()
