@@ -126,9 +126,53 @@ def outer(area: QRect, others: list[QRect], edge: str) -> bool:
 
 def _home(edge: str):
     """The screen the tab sits on (a QScreen): one whose edge on that side has no screen beyond -
-    the main screen if it is one."""
+    the main screen if it is one. Kept, as the pointer is looked at every 30 ms and working it out
+    each time was a tenth of the edge's watching (2026-12-20): worked out again once a screen is
+    added, taken away or changed, and in any case after HOME_KEPT."""
     if edge not in EDGES:
         return None
+    now = time.monotonic()
+    kept = _homes.get(edge)
+    if kept is not None and now - kept[0] < HOME_KEPT:
+        return kept[1]
+    _watch_screens()
+    screen = _find_home(edge)
+    _homes[edge] = (now, screen)
+    return screen
+
+
+HOME_KEPT = 2.0         # s: the tab's screen is worked out again at least this often
+_homes: dict = {}       # edge: (when, its screen)
+_screens_watched: list = []     # the app, then each screen whose changes are listened to
+
+
+def _forget_homes(*_) -> None:
+    _homes.clear()
+
+
+def _screen_gone(*_) -> None:
+    _homes.clear()
+    del _screens_watched[1:]        # a screen gone: the rest are listened to afresh (twice is harmless)
+
+
+def _watch_screens() -> None:
+    """The tab's screen forgotten as soon as the screens change (a monitor plugged, its scale)."""
+    app = QGuiApplication.instance()
+    if app is None:
+        return
+    if not _screens_watched or _screens_watched[0] is not app:
+        _screens_watched[:] = [app]
+        app.screenAdded.connect(_forget_homes)
+        app.screenRemoved.connect(_screen_gone)
+        app.primaryScreenChanged.connect(_forget_homes)
+    for screen in QGuiApplication.screens():
+        if not any(screen is s for s in _screens_watched[1:]):
+            _screens_watched.append(screen)
+            screen.geometryChanged.connect(_forget_homes)
+            screen.logicalDotsPerInchChanged.connect(_forget_homes)
+
+
+def _find_home(edge: str):
     screens = QGuiApplication.screens()
     areas = {screen: native(screen) for screen in screens}
     found = [s for s in screens if outer(areas[s], [a for o, a in areas.items() if o is not s], edge)]
