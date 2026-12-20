@@ -680,6 +680,47 @@ class RimTests(unittest.TestCase):
         loop.exec()
         self.assertIsNone(window._suite_bridge, 'gone once the Acrylic is up')
 
+    def test_the_bridge_and_the_veil_over_it_are_drawn_as_one_picture_the_same_as_apart(self):
+        # Paints of a window opening drew the bridge and then blended the veil over it, each time;
+        # now one blit (2026-12-20, the test laptop on battery) - the same pixels, kept while the bridge
+        # is at full strength, and not at all once it fades.
+        window = QWidget()
+        window.resize(200, 120)
+        shot = QPixmap(200, 120)
+        shot.fill(QColor('#ff0000'))
+        painter = QPainter(shot)
+        painter.fillRect(20, 10, 90, 60, QColor('#00aa44'))
+        painter.end()
+        with mock.patch.object(suitetheme, 'motion_on', lambda: False):
+            suitetheme._bridge_from(window, shot)
+        tint = QColor(10, 10, 12, 112)
+
+        def drawn(together):
+            image = QPixmap(200, 120).toImage()
+            image.fill(QColor('#ff00ff'))
+            p = QPainter(image)
+            if together:
+                self.assertTrue(suitetheme._paint_veiled_bridge(p, window, tint))
+            else:
+                suitetheme._paint_bridge(p, window)
+                p.fillRect(QRect(0, 0, 200, 120), tint)
+            p.end()
+            return image
+        self.assertEqual(drawn(True), drawn(False), 'the same pixels')
+        first = window._suite_veiled
+        drawn(True)
+        self.assertIs(window._suite_veiled, first, 'made once, kept for the next paint')
+        self.assertEqual(drawn(True), drawn(False))
+        scratch = QPixmap(200, 120).toImage()
+        p = QPainter(scratch)
+        suitetheme._paint_veiled_bridge(p, window, QColor(250, 250, 252, 64))
+        self.assertIsNot(window._suite_veiled, first, 'a new tint is a new picture')
+        window._suite_bridge_opacity = 0.5
+        self.assertFalse(suitetheme._paint_veiled_bridge(p, window, tint), 'fading: drawn apart, as ever')
+        p.end()
+        suitetheme._let_go(window)
+        self.assertIsNone(getattr(window, '_suite_veiled', None))
+
     def test_its_glass_while_it_opens_comes_from_its_rims_shot(self):
         window = QWidget()
         window.setGeometry(300, 200, 200, 120)
