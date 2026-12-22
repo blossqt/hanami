@@ -25,6 +25,7 @@ import unittest
 import zipfile
 from functools import partial
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'app'))
@@ -181,6 +182,37 @@ class InstallTest(unittest.TestCase):
         with self.assertRaisesRegex(releases.ReleaseError, 'did not match'):
             installer.install(NOTE, releases.latest(NOTE))
         self.assertFalse(catalog.install_dir(NOTE).exists())
+
+    def test_a_release_that_fails_its_check_or_is_cancelled_leaves_no_download(self):
+        shutil.rmtree(installer.WORK / 'Bad.exe', ignore_errors=True)
+        bad = SuiteApp('Bad', '', 'Bad.exe', WORK / 'x', 'test/bad', 'unused', single_exe=True, self_test=False)
+        publish('test/bad', 'Bad', '1.0.0', 'Bad.exe', b'MZ')
+        cancel = threading.Event()
+        with self.assertRaisesRegex(releases.ReleaseError, 'Cancelled'):
+            installer.prepare(bad, releases.latest(bad), lambda phase, *_: phase == 'check' and cancel.set(), cancel)
+        self.assertFalse((installer.WORK / 'Bad.exe').exists())
+        self.assertFalse((WORK / 'Programs' / 'Bad.new').exists())
+
+    def test_what_an_earlier_run_left_is_cleared_and_no_old_folder(self):
+        programs = WORK / 'Programs'
+        left = folder(programs / 'Keytap.new', {'Keytap.exe': b'MZ'})
+        only_copy = folder(programs / 'Keytap.old', {'Keytap.exe': b'MZ'})
+        mine = folder(programs / 'Hanami.new', {'Hanami.exe': b'MZ'})
+        work = folder(WORK / 'work', {'Keytap.zip.part': b'PK'})
+        with mock.patch.object(installer, 'WORK', work), \
+                mock.patch.object(installer.win32, 'running_programs', lambda: set()):
+            installer.clear_stale()
+        self.assertFalse(left.exists())
+        self.assertEqual(list(work.iterdir()), [])
+        self.assertTrue(only_copy.exists() and mine.exists())
+
+    def test_a_new_folder_a_program_runs_from_is_left(self):
+        left = folder(WORK / 'Programs' / 'Keytap.new', {'Keytap.exe': b'MZ'})
+        running = {os.path.normcase(str(left / 'Keytap.exe'))}
+        with mock.patch.object(installer, 'WORK', WORK / 'none'), \
+                mock.patch.object(installer.win32, 'running_programs', lambda: running):
+            installer.clear_stale()
+        self.assertTrue(left.exists())
 
     def test_files_in_use_leave_the_old_version_whole(self):
         publish('test/note', 'Note', '1.0.0', 'Note.exe', b'MZ one')

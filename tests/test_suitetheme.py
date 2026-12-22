@@ -8,7 +8,10 @@ in every offscreen test - and the animations run without it.
 """
 
 import os
+import shutil
 import sys
+import tempfile
+import threading
 import time
 import unittest
 import winreg
@@ -21,7 +24,7 @@ for name in ('SUITE_LOOK', 'SUITE_MODE', 'SUITE_MOTION'):
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from PySide6.QtCore import QEventLoop, QPoint, QRect, QRectF, QSize, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPixmap, QScreen  # noqa: E402
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPixmap, QScreen  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QCheckBox, QLineEdit, QPushButton, QStyle, QToolButton,  # noqa: E402
                                QVBoxLayout, QWidget)
 
@@ -682,7 +685,7 @@ class RimTests(unittest.TestCase):
 
     def test_the_bridge_and_the_veil_over_it_are_drawn_as_one_picture_the_same_as_apart(self):
         # Paints of a window opening drew the bridge and then blended the veil over it, each time;
-        # now one blit (2026-12-20, the test laptop on battery) - the same pixels, kept while the bridge
+        # now one blit (2026-12-20, a laptop on battery) - the same pixels, kept while the bridge
         # is at full strength, and not at all once it fades.
         window = QWidget()
         window.resize(200, 120)
@@ -1136,6 +1139,32 @@ class WallTests(unittest.TestCase):
         with mock.patch.object(suitetheme, '_wall', None), mock.patch.object(suitetheme, '_suite_changed') as changed:
             suitetheme._look_at_wall()
             changed.assert_not_called()
+
+
+class WallReadTests(unittest.TestCase):
+    def test_a_pictures_colour_whatever_its_format(self):
+        folder = Path(tempfile.mkdtemp(prefix='suite-wall-'))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        picture = QImage(640, 400, QImage.Format_RGB32)
+        picture.fill(QColor('#3366cc'))
+        for name in ('wall.png', 'wall.jpg', 'wall.bmp'):       # JPEG decodes small; the others don't
+            self.assertTrue(picture.save(str(folder / name)))
+            colour = suitetheme._wall_colour(str(folder / name))
+            for have, want in zip(colour.getRgb()[:3], (0x33, 0x66, 0xcc)):
+                self.assertLessEqual(abs(have - want), 3, name)
+        self.assertIsNone(suitetheme._wall_colour(str(folder / 'gone.png')))
+
+    def test_read_off_the_windows_thread_and_a_late_older_answer_is_dropped(self):
+        with mock.patch.object(suitetheme, '_wall', None), mock.patch.object(suitetheme, '_wall_asked', 2), \
+                mock.patch.object(suitetheme, '_suite_changed') as changed:
+            reader = suitetheme._WallReader()
+            thread = threading.Thread(target=reader.read, args=(1, 'no such file'))
+            suitetheme._set_wall(2, QColor('red'))
+            thread.start()
+            thread.join()
+            _wait(50)
+            self.assertEqual(suitetheme._wall, QColor('red'))
+            changed.assert_called_once()
 
 
 class NoOutlineTests(unittest.TestCase):

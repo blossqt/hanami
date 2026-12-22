@@ -167,9 +167,17 @@ def buttons_down() -> bool:
 _ARGS = ('--startup',)
 
 
-def starts_with_windows() -> bool:
+def starts_with_windows() -> bool | None:
+    """None when Windows couldn't be asked. suitestart.is_on reads that as off, so the task is asked
+    after here: no task is a non-zero exit, which is a plain off."""
     from . import suitestart
-    return suitestart.is_on('Hanami')
+    if suitestart.run_entry('Hanami') is not None:
+        return True
+    try:
+        done = suitestart._schtasks('/Query', '/TN', suitestart.task_name('Hanami'))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.returncode == 0
 
 
 def set_start_with_windows(enabled: bool) -> None:

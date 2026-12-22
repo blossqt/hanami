@@ -214,18 +214,27 @@ def prepare(app: SuiteApp, release: Release, progress: Progress | None = None, c
     (staged.parent if staged else catalog.programs()).mkdir(parents=True, exist_ok=True)
     archive = releases.download(release.asset, WORK, (lambda d, t: progress('download', d, t)) if progress else None,
                                 cancel)
-    staged = stage(app, archive, progress, staged)
+    staged = staged or _beside(app, '.new')
     try:
+        stage(app, archive, progress, staged)
         if progress:
             progress('check', 0, 0)
         check(app, staged, release.version)
         if cancel is not None and cancel.is_set():
             raise ReleaseError('Cancelled.')
-    except ReleaseError:
+    except Exception:
         shutil.rmtree(staged, ignore_errors=True)
+        _discard(archive)
         raise
-    archive.unlink(missing_ok=True)
+    _discard(archive)
     return staged
+
+
+def _discard(file: Path) -> None:
+    try:
+        file.unlink(missing_ok=True)
+    except OSError:
+        pass                        # held (a virus scanner, say): cleared at a later start (clear_stale)
 
 
 def finish(app: SuiteApp, staged: Path, previous: list[str] | None = None,
@@ -382,6 +391,28 @@ def sweep(folder: Path) -> None:
     """What throw_away left half deleted in a folder."""
     for gone in folder.glob(f'*{GONE}*'):
         shutil.rmtree(gone, ignore_errors=True)
+
+
+def clear_stale() -> None:
+    """What an earlier run left, quit or stopped part-way: downloads in the work folder, and apps'
+    half-made <App>.new folders. Only while no job can be under way - at start, on the windows'
+    thread, so that none begins meanwhile. Hanami's own .new is clear_leftovers', as the new
+    version may still be running from it. No .old is touched: it can be the only good copy."""
+    if WORK.is_dir():
+        for file in WORK.iterdir():
+            if file.is_file():
+                _discard(file)
+    running = None
+    for app in catalog.SUITE + catalog.MODULES:
+        new = _beside(app, '.new')
+        if not new.is_dir():
+            continue
+        # A program running from it - or an app that updates itself running, perhaps doing so now
+        homes = [new] + ([catalog.install_dir(app), app.dev_build.parent] if app.updates_itself else [])
+        if running is None:
+            running = win32.running_programs()
+        if not any(path.startswith(os.path.normcase(str(home)) + os.sep) for home in homes for path in running):
+            throw_away(new)
 
 
 def clear_leftovers(home: Path) -> bool:

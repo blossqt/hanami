@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -33,6 +34,7 @@ from hanami.ui.settings import SettingsWindow  # noqa: E402
 # The sign-in switch, stood in for: the real one makes and asks about this PC's own sign-in task
 # (schtasks, through subprocess, which some tests stand in for too).
 SIGN_IN = {'on': False}
+STARTS_WITH_WINDOWS = hanami.win32.starts_with_windows    # the real one, for the test of a failed asking
 hanami.win32.starts_with_windows = lambda: SIGN_IN['on']
 hanami.win32.set_start_with_windows = lambda on: SIGN_IN.update(on=on)
 hanami.win32.refresh_start_with_windows = lambda: None
@@ -156,6 +158,13 @@ class StartWithTests(unittest.TestCase):
                 settings.set_exe(name, '')
 
 
+def _until(check, seconds=5.0) -> None:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and not check():
+        qt.processEvents()
+        time.sleep(0.005)
+
+
 class _Monitors:
     """Stands in for brightness.Monitors: no real monitor is read, nor set, in these tests."""
 
@@ -221,6 +230,167 @@ class _Controlled(unittest.TestCase):
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r'Software\blossqt\SuiteSettingsTest')
         except OSError:
             pass
+
+
+class SignInTests(_Controlled):
+    """Start with Windows, asked of the stand-in on its own thread."""
+
+    def setUp(self):
+        from unittest import mock
+        self.asked, self.sets, self.on, self.refuses = [], [], True, False
+
+        def starts():
+            self.asked.append(threading.current_thread().name)
+            return self.on
+
+        def set_it(on):
+            time.sleep(0.05)
+            self.sets.append(on)
+            if self.refuses:
+                raise OSError('refused')
+            self.on = on
+        for patch in (mock.patch.object(hanami.win32, 'starts_with_windows', starts),
+                      mock.patch.object(hanami.win32, 'set_start_with_windows', set_it)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        super().setUp()
+        self.work = self.controller._sign_in_work
+        _until(self.work.idle)
+
+    def test_asked_once_on_its_own_thread_and_opening_asks_nothing(self):
+        self.assertEqual(self.asked, ['hanami-sign-in'])
+        self.controller.show_settings()
+        self.controller.show_settings()
+        window = self.controller.settings_window
+        self.assertTrue(window.startup.isChecked() and window.startup.isEnabled())
+        self.assertEqual(len(self.asked), 1)
+
+    def test_the_switch_waits_until_the_answer_is_in(self):
+        self.controller._sign_in = None
+        self.controller.show_settings()
+        window = self.controller.settings_window
+        self.assertFalse(window.startup.isEnabled())
+        window.start_with['Dropshift'].toggle()             # an app's tick turns nothing off
+        _until(self.work.idle)
+        self.assertEqual(self.sets, [])
+        self.assertTrue(window.startup.isEnabled() and window.startup.isChecked())
+        self.controller.settings.start_with = []
+
+    def test_switched_quickly_it_is_done_in_order(self):
+        self.controller.show_settings()
+        switch = self.controller.settings_window.startup
+        for _ in range(3):
+            switch.toggle()
+        _until(self.work.idle)
+        self.assertEqual(self.sets, [False, True, False])
+        self.assertFalse(switch.isChecked())
+
+    def test_one_that_fails_leaves_the_switch_showing_how_it_is(self):
+        self.controller.show_settings()
+        switch = self.controller.settings_window.startup
+        self.refuses = True
+        switch.toggle()
+        _until(self.work.idle)
+        self.assertEqual(self.sets, [False])
+        self.assertTrue(switch.isChecked())
+
+
+    def test_an_asking_that_fails_is_unknown_and_asked_again(self):
+        import subprocess
+        from unittest import mock
+        from hanami import suitestart
+        answers = [subprocess.TimeoutExpired('schtasks', 20)]
+
+        def schtasks(*args):
+            answer = answers[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return subprocess.CompletedProcess(args, answer, '', '')
+        with mock.patch.object(hanami.win32, 'starts_with_windows', STARTS_WITH_WINDOWS), \
+                mock.patch.object(suitestart, 'run_entry', lambda app: None), \
+                mock.patch.object(suitestart, '_schtasks', schtasks):
+            self.controller._ask_sign_in()                  # as at start
+            _until(self.work.idle)
+            self.assertIsNone(self.controller._sign_in)
+            self.controller.show_settings()                 # asks again, and fails again
+            switch = self.controller.settings_window.startup
+            _until(self.work.idle)
+            self.assertFalse(switch.isEnabled())
+            answers[0] = 1                                  # no task: a plain off
+            self.controller.show_settings()
+            _until(self.work.idle)
+            self.assertTrue(switch.isEnabled())
+            self.assertFalse(switch.isChecked())
+            answers[0] = OSError('no schtasks')             # and the asking after a switching
+            switch.toggle()
+            _until(self.work.idle)
+            self.assertIsNone(self.controller._sign_in)
+            self.assertFalse(switch.isEnabled())
+
+    def test_quitting_waits_for_a_switching_and_nothing_else(self):
+        from unittest import mock
+        self.controller.show_settings()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with mock.patch.object(hanami.QApplication, 'quit', lambda: None):
+            self.work.do(lambda: release.wait(20))          # a slow asking, nothing switched
+            started = time.monotonic()
+            self.controller.quit()
+            self.assertLess(time.monotonic() - started, 2)
+            release.set()
+            _until(self.work.idle)
+            self.controller.settings_window.startup.toggle()
+            self.controller.quit()
+            self.assertEqual(self.sets, [False])
+
+
+class FailedUpdateTests(_Controlled):
+    """An app's update that didn't go in isn't tried again by itself at once."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest import mock
+        from hanami import releases
+        self.releases = releases
+        self.tried = []
+
+        def install(name):
+            self.tried.append(name)
+            self.controller.jobs[name] = hanami._Job(name, 'update')
+        for patch in (mock.patch.object(self.controller, 'install_app', install),
+                      mock.patch.object(self.controller, 'update_available', lambda name: name == 'Keytap'),
+                      mock.patch.object(self.controller, '_holding', lambda name: False),
+                      mock.patch.object(self.controller, 'is_running', lambda name: False),
+                      mock.patch.object(hanami.theme, 'quiet_now', lambda: False)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.controller.settings.set_updates(True, False, True)
+        self.addCleanup(self.controller.settings._store.remove, 'updates/auto')
+        self.release('1.0.1')
+
+    def release(self, version):
+        asset = self.releases.Asset('Keytap.zip', 1, '0' * 64, 'https://example.invalid/x.zip')
+        self.controller.latest['Keytap'] = self.releases.Release('Keytap', version, '', '', asset)
+
+    def attempt(self, result=None):
+        self.tried.clear()
+        self.controller._auto_update()
+        if self.tried and result:
+            self.controller._job_finished('Keytap', result)
+        return self.tried
+
+    def test_not_again_until_a_newer_one_or_a_day(self):
+        self.assertEqual(self.attempt('The download failed.'), ['Keytap'])
+        self.assertEqual(self.attempt(), [])
+        self.release('1.0.2')
+        self.assertEqual(self.attempt('The download failed.'), ['Keytap'])
+        version, when = self.controller._update_failed['Keytap']
+        self.controller._update_failed['Keytap'] = (version, when - hanami.RETRY_FAILED_AFTER - 1)
+        self.assertEqual(self.attempt(), ['Keytap'])
+
+    def test_cancelling_is_not_failing(self):
+        self.assertEqual(self.attempt('Cancelled.'), ['Keytap'])
+        self.assertEqual(self.attempt(), ['Keytap'])
 
 
 class GameTests(_Controlled):

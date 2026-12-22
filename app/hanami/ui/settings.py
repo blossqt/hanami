@@ -613,6 +613,14 @@ class SettingsWindow(QWidget):
         self.voice_status.setText(line)
         self.voice_on.setEnabled(usable or self.voice_on.isChecked())
 
+    def show_start_with_windows(self, on: bool | None) -> None:
+        """Whether Hanami starts at sign-in, as Windows has it - None while that isn't known yet,
+        and the switch waits."""
+        self.startup.blockSignals(True)
+        self.startup.setChecked(bool(on))
+        self.startup.blockSignals(False)
+        self.startup.setEnabled(on is not None)
+
     def set_voice_on(self, on: bool) -> None:
         """Turned on or off elsewhere (off as VB-CABLE is removed): the switch shows it."""
         self.voice_on.blockSignals(True)

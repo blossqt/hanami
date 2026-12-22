@@ -52,6 +52,7 @@ APP_ID = 'Suite.Hanami'
 DEV = os.environ.get('HANAMI_DEV') == '1'
 
 CHECK_EVERY = 12 * 3600          # how often Hanami asks GitHub for newer releases
+RETRY_FAILED_AFTER = 24 * 3600     # an update that failed is tried again by itself after this (s)
 CHECK_AGAIN = 15 * 60            # opening the window asks again once this has passed
 QUIT_WAIT = 20                   # seconds an app gets to quit before an update
 STARTING_FOR = 20                # longest an app's card says "Starting…", for one that never comes up
@@ -432,6 +433,7 @@ class _Bridge(QObject):
     leftovers_cleared = Signal()
     sound_moved = Signal()                    # Windows said the sound changed elsewhere (audio.watch)
     sound_done = Signal(object, object, object)   # what to do next, what the sound's work gave, what went wrong
+    sign_in_done = Signal(object, object, object)     # likewise, for start with Windows' own thread
     programs_scanned = Signal(object, bool)   # what runs (win32.running_programs), and whether to look at the sound too
 
 
@@ -494,14 +496,15 @@ class _SoundWork:
     """What changes the sound - the output it goes to, the microphone muted - done on a thread of
     Hanami's own, in the order asked: moving the sound to another output takes Windows a while
     (three roles, each told to its audio engine), and on the windows' thread the pop-up and the
-    switch waited for all of it. Each then(result, error) runs back on the windows' thread."""
+    switch waited for all of it. Each then(result, error) runs back on the windows' thread. Start
+    with Windows has one of its own (name), for schtasks."""
 
-    def __init__(self, done: Signal):
+    def __init__(self, done: Signal, name: str = 'hanami-sound'):
         self._done = done
         self._jobs: queue.SimpleQueue = queue.SimpleQueue()
         self._pending = 0                   # asked, and its then() not yet run (the windows' thread's alone)
         done.connect(self._finish)
-        threading.Thread(target=self._run, name='hanami-sound', daemon=True).start()
+        threading.Thread(target=self._run, name=name, daemon=True).start()
 
     def do(self, work, then=None) -> None:
         self._pending += 1
@@ -573,6 +576,11 @@ class Controller(QObject):
         self.window: LauncherWindow | None = None
         self.settings_window: SettingsWindow | None = None
         self._settings_apps: list[str] = []         # the apps it was made listing (_make_settings)
+        # Start with Windows: asked of schtasks, which can take seconds, on a thread of its own, in
+        # the order asked. What the switch shows: None until the first answer.
+        self._sign_in: bool | None = None
+        self._sign_in_set: threading.Event | None = None      # the last switching, set once made so
+        self._update_failed: dict[str, tuple[str, float]] = {}   # app: the version that didn't go in, when
         self._running: set[str] = set()
         self._starting: dict[str, float] = {}     # app: when its card stops saying "Starting…" anyway
         self.latest: dict[str, releases.Release] = {}
@@ -619,6 +627,7 @@ class Controller(QObject):
         self._tray_stale = False                    # it has changed while open: made again once it closes
         self._audio = _AudioPoll(self._bridge.sound_polled.emit)
         self._sound = _SoundWork(self._bridge.sound_done)
+        self._sign_in_work = _SoundWork(self._bridge.sign_in_done, name='hanami-sign-in')
         self._bridge.sound_moved.connect(self._sound_moved)
         try:
             audio.watch(self._bridge.sound_moved.emit)
@@ -702,8 +711,10 @@ class Controller(QObject):
             self._say('Hanami', f'Hanami did not update to {failed}. Some of its files were in use.',
                       icons.app_icon(), 6000)
         self._clear_leftovers()
+        self._clear_stale()                         # here, before anything can start a download
         threading.Thread(target=self._sweep, name='hanami-sweep', daemon=True).start()
-        threading.Thread(target=self._refresh_sign_in, name='hanami-sign-in', daemon=True).start()
+        self._sign_in_work.do(win32.refresh_start_with_windows)      # an old Run entry becomes a task
+        self._ask_sign_in()
         QTimer.singleShot(WARM_AFTER, self._warm_up)
         if self.settings.voice_on:
             QTimer.singleShot(VOICE_AFTER, self._voice_start)
@@ -713,12 +724,17 @@ class Controller(QObject):
             self.settings.set_up = True
             QTimer.singleShot(1000, self._add_to_start_menu)
 
-    @staticmethod
-    def _refresh_sign_in() -> None:
-        try:
-            win32.refresh_start_with_windows()
-        except Exception:  # noqa: BLE001 - the Run entry it was still starts Hanami
-            traceback.print_exc()
+    # ------------------------------------------------------------------ start with Windows
+
+    def _ask_sign_in(self) -> None:
+        self._sign_in_work.do(win32.starts_with_windows, self._sign_in_answered)
+
+    def _sign_in_answered(self, on, error) -> None:
+        if not self._sign_in_work.idle():
+            return                              # switched again since: that one's answer is the truth
+        self._sign_in = None if error is not None or on is None else bool(on)
+        if self.settings_window is not None:
+            self.settings_window.show_start_with_windows(self._sign_in)
 
     # ------------------------------------------------------------------ apps
 
@@ -1646,7 +1662,7 @@ class Controller(QObject):
         # engine is stopped for the swap and started again (_when_quit, _job_finished).
         for module in catalog.MODULES:
             if self.settings.update_hanami and self.update_available(module.name) and module.name not in self.jobs \
-                    and not self._cable_busy:
+                    and not self._cable_busy and not self._failed_lately(module.name):
                 self.install_app(module.name)
         if not self.settings.auto_update:
             return
@@ -1654,8 +1670,16 @@ class Controller(QObject):
             if app.updates_itself and self.settings.installed(app.name) is None:
                 continue                # a copy Hanami didn't install updates itself; Update is there if asked
             if self.update_available(app.name) and app.name not in self.jobs and not self.is_running(app.name) \
-                    and not self._holding(app.name):
+                    and not self._holding(app.name) and not self._failed_lately(app.name):
                 self.install_app(app.name)
+
+    def _failed_lately(self, name: str) -> bool:
+        """The newest release is one that didn't go in less than a day ago: not tried again by
+        itself (asked for, install_app tries at once). Cancelling isn't failing."""
+        version, when = self._update_failed.get(name, ('', 0.0))
+        release = self.latest.get(name)
+        return release is not None and release.version == version \
+            and time.monotonic() - when < RETRY_FAILED_AFTER
 
     # ------------------------------------------------------------------ Hanami itself
 
@@ -1784,6 +1808,16 @@ class Controller(QObject):
             finally:
                 self._bridge.leftovers_cleared.emit()
         threading.Thread(target=clear, name='hanami-leftovers', daemon=True).start()
+
+    def _clear_stale(self) -> None:
+        """Downloads and half-made new versions an earlier run left (installer.clear_stale). Only
+        the installed Hanami's, at its start: a run from source shares those folders with it."""
+        if DEV or installer.own_folder() is None or self.jobs:
+            return
+        try:
+            installer.clear_stale()
+        except Exception:  # noqa: BLE001 - only tidying: Hanami starts all the same
+            traceback.print_exc()
 
     @staticmethod
     def _sweep() -> None:
@@ -2007,6 +2041,13 @@ class Controller(QObject):
         if isinstance(result, str) and job.staged is not None:
             installer.throw_away(job.staged)                # a checked new version that never went in
         module = catalog.find(name).module
+        if not isinstance(result, str):
+            self._update_failed.pop(name, None)
+        elif result != 'Cancelled.' and not job.cancel.is_set() and job.kind != 'uninstall' \
+                and (job.phase != 'quit' or module):        # (an app that didn't quit: again once it has)
+            release = job.release or self.latest.get(name)
+            if release is not None:
+                self._update_failed[name] = (release.version, time.monotonic())
         if isinstance(result, str):
             self.problems[name] = '' if result == 'Cancelled.' else result
             if module:
@@ -2196,32 +2237,36 @@ class Controller(QObject):
         if self.settings.check_updates and self._checked_at and time.monotonic() - self._checked_at > CHECK_AGAIN:
             self.check_releases()
 
+    def _listed_apps(self) -> list[str]:
+        return [a.name for a in catalog.SUITE if self.listed(a.name)]
+
     def _settings_made_with(self) -> tuple:
         """What Settings is made from: the settings as they are (each changed only in Settings
         itself, so it shows them as they are), and the apps it lists."""
         s = self.settings
-        return ((s.start_with, win32.starts_with_windows(),
+        return ((s.start_with, bool(self._sign_in),
                  (s.check_updates, s.notify_updates, s.auto_update, s.update_hanami),
                  (s.sound_hotkey_on, s.sound_hotkey), s.panel_edge, s.panel_tab,
                  s.pinned, s.panel_pages, s.panel_brightness,
                  (s.text_hotkey_on, s.text_hotkey), s.panel_buttons,
                  s.window_sound, s.panel_hidden),
-                [a.name for a in catalog.SUITE if self.listed(a.name)])
+                self._listed_apps())
 
     def _make_settings(self) -> SettingsWindow:
         """Settings, made if it isn't yet - or made again, while put away, if the apps it lists have
         changed since (it is made unseen soon after Hanami starts: an app put in later is listed)."""
-        args, apps = self._settings_made_with()
         window = self.settings_window
-        if window is not None and not window.isVisible() and apps != self._settings_apps:
+        if window is not None and not window.isVisible() and self._listed_apps() != self._settings_apps:
             window.deleteLater()
             window = self.settings_window = None
         if window is not None:
             return window
+        args, apps = self._settings_made_with()
         self._settings_apps = apps
         s = self.settings
         self.settings_window = SettingsWindow(*args, apps=apps, panel_sensitivity=s.panel_sensitivity,
                                               voice=(s.voice_on, s.voice_mic[0], s.voice_level))
+        self.settings_window.show_start_with_windows(self._sign_in)
         self.settings_window.startup_changed.connect(self._startup_changed)
         self.settings_window.sound_changed.connect(self._sound_changed)
         self.settings_window.window_sound_changed.connect(self._window_sound_changed)
@@ -2251,9 +2296,12 @@ class Controller(QObject):
         return self.settings_window
 
     def show_settings(self, page: str = '', activate: bool = True) -> None:
-        if self.settings_window is None or not self.settings_window.isVisible():
-            feel.pressed('settings', self._make_settings())
-        self._make_settings()
+        opening = self.settings_window is None or not self.settings_window.isVisible()
+        window = self._make_settings()
+        if opening:
+            feel.pressed('settings', window)
+        if self._sign_in is None and self._sign_in_work.idle():
+            self._ask_sign_in()                     # the first asking went wrong
         if page:
             self.settings_window.open_page(page)
         self._look_at_sensors()
@@ -2345,8 +2393,19 @@ class Controller(QObject):
 
     def _startup_changed(self, on: bool, names: list[str]) -> None:
         self.settings.start_with = names
-        if on != win32.starts_with_windows():
-            win32.set_start_with_windows(on)
+        if self._sign_in is None or on == self._sign_in:
+            return                  # not known yet (the switch can't be used), or only the apps changed
+        self._sign_in = on
+        made = self._sign_in_set = threading.Event()
+
+        def work():
+            try:
+                win32.set_start_with_windows(on)
+            except Exception:  # noqa: BLE001 - the answer below says how it is
+                traceback.print_exc()
+            made.set()
+            return win32.starts_with_windows()
+        self._sign_in_work.do(work, self._sign_in_answered)
 
     def _add_to_start_menu(self) -> None:
         """First run: Hanami in the Start menu, and the suite apps that aren't there yet."""
@@ -2370,6 +2429,8 @@ class Controller(QObject):
             traceback.print_exc()
         for job in self.jobs.values():
             job.cancel.set()
+        if self._sign_in_set is not None:
+            self._sign_in_set.wait(10)              # a switch just flipped is still made so
         self.hotkeys.clear()
         self.panel.set_edge('')
         self.host.close()
