@@ -12,6 +12,7 @@ from flowers import DUSK, INK, calyx, ease, hang, leaf, petal, rot, stamens, tub
 from petalwork import Scene
 
 OPENING, AGEING, LOOP = 40, 10, 40
+MENU, MIDDLE = (250, 240), (125, 88)        # the menu's drawing, and what of it lies in the menu's middle
 PETALS = {'cream': {'petal': '#e9e3a8', 'back': '#c3b978', 'edge': '#8d8a50'},
           'pink': {'petal': '#eab0bd', 'back': '#c3b978', 'edge': '#8d8a50'}}
 
@@ -22,6 +23,9 @@ def ukon(size, at, L, o, age, t, stem, leaves=(), nod=-14, turn=-12, dark=True):
     sc = Scene(*size); w = wave(t); m = ease(o)
     R = rot(72 + (nod - 72) * ease(o * 1.3) + 3 * wave(t, 1, .2), turn * m + 4 * w, 4 * w)
     p = np.array([at[0] + L * .035 * w, at[1] + L * .30 * (1 - m) + L * .02 * wave(t, 2), 0.])
+    if stem[1] < size[1]:       # and on down, for the tallest menu
+        tube(sc, (stem[0] + 13, size[1] + 6, -L * .7), (stem[0], stem[1], -L * .7), L * .034, L * .03, 4,
+             mid=(stem[0] + 9, stem[1] + 34, -L * .7))
     tube(sc, (stem[0], stem[1], -L * .7), hang(p, R, L * (.3 * m + .42 * (1 - m))), max(1, L * .03), max(.8, L * .026), 4,
          mid=(stem[2], stem[3], -L * .6))
     for ph, long, x, y, seed in leaves:
@@ -46,7 +50,7 @@ def ukon(size, at, L, o, age, t, stem, leaves=(), nod=-14, turn=-12, dark=True):
 
 
 def menu(t, dark):
-    im = ukon((250, 176), (126, 84), 72, 1, .9, t, (98, 186, 86, 140), ((150, 62, 101, 146, 1), (40, 56, 100, 152, 2)),
+    im = ukon(MENU, (126, 84), 72, 1, .9, t, (98, 186, 86, 140), ((150, 62, 101, 146, 1), (40, 56, 100, 152, 2)),
               nod=30, turn=-34, dark=dark)
     if dark:                    # deep, as white words run over it; laid on thinly it turned grey
         k = im[..., 3] == 255
@@ -76,13 +80,13 @@ def job(work):
     return packed([globals()[name](*how, dark) for dark in (True, False)])
 
 
-def write(file, size, fps, clips, frames):
+def write(file, size, fps, clips, frames, **more):
     places, at = {}, 0
     for name, count in clips:
         places[name] = [at, count]
         at += count
     head = json.dumps({'width': size[0], 'height': size[1], 'fps': fps, 'clips': places,
-                       'margins': [0, 0, 0, 0], 'sizes': [len(f) for f in frames]}).encode()
+                       'margins': [0, 0, 0, 0], 'sizes': [len(f) for f in frames], **more}).encode()
     file.write_bytes(b'BLM1' + struct.pack('<I', len(head)) + head + b''.join(frames))
     print(file.name, len(frames), 'frames', round(file.stat().st_size / 1024), 'KB')
 
@@ -113,7 +117,8 @@ def petals():
 def main():
     out = Path(sys.argv[1])
     with multiprocessing.Pool() as pool:
-        write(out / 'ukon-menu.bloom', (250, 176), 10, [('loop', 60)], pool.map(job, [('menu', (i / 60,)) for i in range(60)], 2))
+        write(out / 'ukon-menu.bloom', MENU, 10, [('loop', 60)],
+              pool.map(job, [('menu', (i / 60,)) for i in range(60)], 2), middle=MIDDLE)
         steps = [(i / (OPENING - 1), 0., 0.) for i in range(OPENING)]
         steps += [(1., float(ease((i + 1) / AGEING)), 0.) for i in range(AGEING)]
         steps += [(1., 1., i / LOOP) for i in range(LOOP)]
