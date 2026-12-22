@@ -2309,6 +2309,9 @@ class CompactCardsTests(unittest.TestCase):
         for name in self.names:
             card = window.cards[name]
             self.assertLessEqual(abs(caps(card)[0] - icon(card)[0]), 1, name)
+            # raised with room over its letters, not cut within its box (Dropshift's D at 125%)
+            self.assertGreaterEqual(card.name.contentsMargins().top(), 0, name)
+            self.assertGreaterEqual(card.name.y(), 0, name)
 
     def test_a_button_shown_as_an_icon_still_says_what_it_does(self):
         from hanami.ui import launcher
