@@ -1,0 +1,159 @@
+r"""The petals behind the cards of Hanami's window: when they fall, and what they repaint - offscreen.
+
+    %LOCALAPPDATA%\HanamiBuild\venv\Scripts\python.exe tests\test_petals.py
+"""
+
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+WORK = Path(tempfile.mkdtemp(prefix='hanami-petals-'))
+os.environ.update(QT_QPA_PLATFORM='offscreen', HANAMI_SETTINGS=str(WORK / 'hanami.ini'),
+                  HANAMI_FEEL_LOG=str(WORK / 'feel.log'), SUITE_MOTION='1')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+
+from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+qt = QApplication.instance() or QApplication([])
+
+from hanami.ui import petals, theme  # noqa: E402
+from hanami.ui.launcher import LauncherWindow  # noqa: E402
+
+IN_FRONT = petals.win32.in_front    # the real one, stood in for below
+
+
+def run(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
+class PetalsTest(unittest.TestCase):
+    def setUp(self):
+        self.battery, self.motion, self.used, self.front = False, True, True, True
+        for owner, name, stand_in in ((petals.win32, 'on_battery', lambda: self.battery),
+                                      (petals.win32, 'in_front', lambda hwnd: self.front),
+                                      (theme, 'motion_on', lambda: self.motion)):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, stand_in)
+        self.window = LauncherWindow()
+        self.addCleanup(self.window.close)
+        self.petals = self.window.petals
+        shown = self.petals._in_use
+        # which window is in use, said here: offscreen, that is up to the platform
+        self.window.isActiveWindow = lambda: self.used
+        self.assertFalse(shown(), 'not shown yet')
+        self.window.resize(760, 560)
+        self.window.show()
+        run(50)
+
+    def places(self):
+        return [p.shown for p in self.petals._petals]
+
+    def moved(self, ms=500):
+        before = self.places()
+        run(ms)
+        return self.places() != before
+
+    def test_they_fall_while_the_window_is_in_use(self):
+        self.assertTrue(self.petals.falling())
+        self.assertTrue(self.moved())
+
+    def test_they_hang_still_while_another_window_is(self):
+        self.used = False
+        self.petals._check()
+        self.assertFalse(self.petals._timer.isActive(), 'nothing runs')
+        self.assertFalse(self.moved())
+        self.assertTrue(all(self.places()), 'and they are still there')
+        self.used = True
+        self.petals._check()
+        self.assertTrue(self.moved())
+
+    def test_nothing_runs_in_the_tray(self):
+        self.window.hide()
+        run(50)
+        self.assertFalse(self.petals._timer.isActive())
+        self.window.show()
+        run(50)
+        self.assertTrue(self.petals.falling())
+
+    def test_on_battery_they_wait_for_mains(self):
+        self.battery = True
+        run(250)
+        self.assertFalse(self.petals.falling())
+        self.assertEqual(self.petals._timer.interval(), petals.WAIT_MS)
+        self.assertFalse(self.moved())
+        self.battery = False
+        self.petals._tick()                 # the next look, without waiting for it
+        self.assertTrue(self.petals.falling())
+        self.assertTrue(self.moved())
+
+    def test_active_to_qt_but_not_in_front(self):
+        """Opened without the focus, Qt still had the window as active (seen on Windows)."""
+        self.front = False
+        run(250)
+        self.assertFalse(self.petals.falling())
+        self.assertFalse(self.moved())
+        self.front = True
+        self.petals._tick()
+        self.assertTrue(self.moved())
+
+    def test_animations_off_in_windows(self):
+        self.motion = False
+        run(250)
+        self.assertFalse(self.moved())
+
+    def test_a_long_pause_is_no_leap(self):
+        petal = self.petals._petals[0]
+        petal.down = 10.0
+        before, self.petals._last = petal.down, time.perf_counter() - 60
+        self.petals._tick()
+        self.assertLess(petal.down - before, petal.speed * 0.3)
+
+    def test_a_step_repaints_little(self):
+        """Only where petals were and are, not the window: that is what keeps them cheap."""
+        run(300)
+        asked = []
+        self.window.update = lambda rect: asked.append(rect)
+        self.petals._tick()
+        run(150)
+        del self.window.update
+        self.assertTrue(asked)
+        area = sum(r.width() * r.height() for r in asked)
+        self.assertLess(area, 0.05 * self.window.width() * self.window.height() * 2)
+
+    def test_they_stay_spread_when_the_window_grows(self):
+        self.window.resize(1200, 1100)
+        run(50)
+        lowest = max(y for _, y, _, _ in self.places()) / self.window.devicePixelRatioF()
+        self.assertGreater(lowest, 800)
+
+    def test_hanging_still_they_follow_a_change_of_scale(self):
+        """Dragged to a screen of another scale on battery: still spread over the window."""
+        self.battery = True
+        run(250)
+        self.window.devicePixelRatioF = lambda: 1.5
+        self.window.grab()
+        across = [x / 1.5 for x, _, _, _ in self.places()]
+        down = [y / 1.5 for _, y, _, _ in self.places()]
+        self.assertEqual(self.petals._ratio, 1.5)
+        self.assertGreater(max(down), 400)
+        self.assertGreater(max(across), 300)
+
+    def test_settings_keeps_the_photo_and_the_home_page_has_none(self):
+        self.assertFalse(getattr(self.window, '_suite_backdrop', None))
+        self.assertTrue(Path(theme.BACKDROP).is_file())
+
+    def test_battery_is_read(self):
+        self.assertIsInstance(petals.win32.on_battery(), bool)
+
+    def test_a_window_that_is_not_there_is_not_in_front(self):
+        self.assertFalse(IN_FRONT(1))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
