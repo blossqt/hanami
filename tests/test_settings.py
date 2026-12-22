@@ -928,10 +928,38 @@ class CheckOneAppTests(_Controlled):
                 mock.patch.object(self.controller, 'install_app', installed.append), \
                 mock.patch.object(hanami.theme, 'quiet_now', lambda: False):
             self.controller._auto_update()
-        self.assertNotIn('Grabbit', installed)
         self.assertNotIn('Homework Hub', installed)
-        self.assertEqual([n for n in installed if n in names], [n for n in names if n not in ('Grabbit', 'Homework Hub')])
+        self.assertIn('Grabbit', installed, 'its own updater only runs while it is open')
+        self.assertEqual([n for n in installed if n in names], [n for n in names if n != 'Homework Hub'])
         self.assertIn('HanamiVoice', installed, 'the noise suppression module, updated as Hanami is')
+
+    def test_grabbit_closing_to_update_itself_is_left_alone(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        grabbit = hanami.catalog.BY_NAME['Grabbit']
+        with tempfile.TemporaryDirectory() as folder:
+            home, new = Path(folder) / 'Grabbit', Path(folder) / 'Grabbit.update'
+            with mock.patch.object(self.controller, 'built_here', lambda name: home):
+                self.assertFalse(self.controller._updating_itself(grabbit))
+                new.mkdir()
+                self.assertTrue(self.controller._updating_itself(grabbit))
+                os.utime(new, (time.time() - 7200,) * 2)
+                self.assertFalse(self.controller._updating_itself(grabbit), 'left behind by an update that failed')
+                self.assertFalse(self.controller._updating_itself(hanami.catalog.BY_NAME['Keyglow']))
+
+    def test_an_app_opened_while_its_update_downloads_is_not_closed_for_it(self):
+        from unittest import mock
+        for unasked in (True, False):
+            job = self.controller.jobs['Grabbit'] = hanami._Job('Grabbit', 'update')
+            job.unasked = unasked
+            with mock.patch.object(self.controller, '_holding', lambda name: True), \
+                    mock.patch.object(self.controller, '_when_quit') as quits, \
+                    mock.patch.object(hanami.installer, 'throw_away') as thrown:
+                self.controller._job_prepared('Grabbit', 'staged')
+            self.assertEqual((quits.called, thrown.called, 'Grabbit' in self.controller.jobs),
+                             (not unasked, unasked, not unasked), 'asked for: closed for it, as before')
+            self.controller.jobs.pop('Grabbit', None)
 
     def test_homework_hub_not_the_newest_release_is_offered_it(self):
         from hanami import releases

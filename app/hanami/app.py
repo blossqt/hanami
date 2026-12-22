@@ -410,6 +410,7 @@ class _Job:
         self.staged: Path | None = None     # the new version, unpacked and checked, waiting to go in
         self.previous: list[str] = []       # what the old version had in its folder
         self.home: Path | None = None       # a copy updated where it is: its folder
+        self.unasked = False                # an app's update by itself, while it is closed (_auto_update)
         self.release = None                 # the release being put in (its version is what gets recorded)
 
 
@@ -1515,8 +1516,8 @@ class Controller(QObject):
 
     def built_here(self, name: str) -> Path | None:
         """The folder of this PC's own build of an app, which Hanami didn't install and updates
-        where it is. Not a copy pointed to by hand. (An app with an updater of its own - Grabbit,
-        Homework Hub - is offered its updates too, but not put in by itself: _auto_update.)"""
+        where it is. Not a copy pointed to by hand. (Homework Hub, with an updater of its own,
+        is offered its updates too, but not put in by itself: _auto_update.)"""
         app = catalog.find(name)
         exe = self.settings.exe(name)
         if exe is None or exe != app.dev_build or self.settings.installed(name):
@@ -1667,11 +1668,25 @@ class Controller(QObject):
         if not self.settings.auto_update:
             return
         for app in catalog.SUITE:
-            if app.updates_itself and self.settings.installed(app.name) is None:
+            if app.updates_itself and not app.updated_while_closed and self.settings.installed(app.name) is None:
                 continue                # a copy Hanami didn't install updates itself; Update is there if asked
             if self.update_available(app.name) and app.name not in self.jobs and not self.is_running(app.name) \
-                    and not self._holding(app.name) and not self._failed_lately(app.name):
+                    and not self._holding(app.name) and not self._failed_lately(app.name) \
+                    and not self._updating_itself(app):
                 self.install_app(app.name)
+                if app.name in self.jobs:
+                    self.jobs[app.name].unasked = True
+
+    def _updating_itself(self, app) -> bool:
+        """Whether an app with its own updater has just closed for that: it unpacks its new version as
+        <folder>.update, and once closed swaps it in. An old one was only left behind."""
+        if not app.updates_itself:
+            return False
+        home = self.built_here(app.name) or catalog.install_dir(app)
+        try:
+            return time.time() - installer.beside(home, '.update').stat().st_mtime < 3600
+        except OSError:
+            return False
 
     def _failed_lately(self, name: str) -> bool:
         """The newest release is one that didn't go in less than a day ago: not tried again by
@@ -1985,6 +2000,9 @@ class Controller(QObject):
                 self._job_finished(name, 'Cancelled.')
             return
         job.staged = staged
+        if job.unasked and (self._holding(name) or self._updating_itself(catalog.find(name))):
+            self._job_finished(name, 'Cancelled.')      # opened meanwhile: not closed under anyone's hands, but
+            return                                      # tried again once it closes
         job.restart = (job.kind == 'install' or self._holding(name)) and not catalog.find(name).module
         job.phase = 'quit'
         self._when_quit(job, self._place)
