@@ -87,8 +87,7 @@ by hand - it starts the apps ticked there that aren't running yet, in the
 background.
 
 Behind the cards is a Somei Yoshino blossom in pixel art, up close and moving gently, with petals
-falling past. It moves only while the window is the one in use and the PC is on mains power, and
-dims where words run over it. Each app has a blossom of its own; their drawings are made by
+falling past. It moves only while the window is the one in use and the PC is on mains power. Each app has a blossom of its own; their drawings are made by
 `build\blossoms` (`python build\blossoms\pack.py hanami app\hanami\ui\blossom.bloom`, which needs
 numpy; no part of an app's build).
 

@@ -1,7 +1,10 @@
 """The close-ups: one kind of cherry for each app, as the user chose them (2026-12-22). Each takes t (0 to 1, round its loop) and returns an RGBA picture in art pixels."""
 from petalwork import *
 T = {'hanami':12.,'keytap':12.,'grabbit':12.,'dropshift':18.,'keyglow':10.}      # s a loop
-SIZE = {'hanami':(250,215),'keytap':(220,215),'grabbit':(250,290),'dropshift':(250,215),'keyglow':(205,335)}
+SIZE = {'hanami':(740,580),'keytap':(530,640),'grabbit':(250,290),'dropshift':(250,215),'keyglow':(205,335)}
+# These two lie in the middle of their windows, twice as big: what comes to the middle, where that is in the
+# drawing, how many times as big. The branch or the stalk goes on as far as a window's edge can be from there.
+NEAR = {'hanami':((118,140),(215,396),2.),'keytap':((112,104),(230,215),2.1)}
 def wave(t, k=1, ph=0.): return sin(tau*(k*t+ph))
 def ease(x): x=np.clip(x,0,1); return x*x*(3-2*x)
 def both(s): return (hexs(s),)*2
@@ -19,8 +22,8 @@ def bud(sc, R, at, L, ramp, cal, tone=lambda s,u:.30+.35*s, seed=0, fat=.42):
 def hang(at, R, L): return np.asarray(at,float)+R @ np.array([0,0,-L])
 
 def hanami(t):                      # Somei Yoshino: five nearly white petals, on long stalks from one spur
-    sc=Scene(*SIZE['hanami']); a=wave(t); b=wave(t,2,.2); spur=np.array([196+a*1.2,74+b*.6,-30])
-    tube(sc,(262,52,-34),spur+(-4,2,0),7,4.5,3,mid=(228,80,-34)); tube(sc,spur+(4,-1,0),(132+a*2,62+b,-36),3.8,1.4,3,mid=(170,74,-34))
+    sc=Near(*SIZE['hanami'],*NEAR['hanami']); a=wave(t); b=wave(t,2,.2); spur=np.array([196+a*1.2,74+b*.6,-30])
+    tube(sc,(384,-62,-40),(262,52,-34),11,7,3,mid=(306,22,-38)); tube(sc,(262,52,-34),spur+(-4,2,0),7,4.5,3,mid=(228,80,-34)); tube(sc,spur+(4,-1,0),(132+a*2,62+b,-36),3.8,1.4,3,mid=(170,74,-34))
     ball(sc,spur+(-2,3,2),5.5,3,.5); ball(sc,(132+a*2,62+b,-35),2.4,5,.4)
     for (x,y,z),L,(nod,turn),sd,ph in (((80,138,0),58,(-10,-16),1,0),((160,160,18),50,(16,12),2,.17)):
         w=wave(t,1,ph); R=rot(nod+3*wave(t,1,ph+.2),turn+5*w,4*w+sd*11); at=np.array([x+4*w,y+2*wave(t,2,ph),z])
@@ -29,24 +32,23 @@ def hanami(t):                      # Somei Yoshino: five nearly white petals, o
     for x,y,L,ph in ((218,146,22,.4),(236,122,17,.55)):
         w=wave(t,1,ph); R=rot(-104+5*w,(x-214)*.8+6*w,0); at=np.array([x+3*w,y,-8]); tube(sc,spur,hang(at,R,L*.5),1.5,1.4,4,mid=(spur[0]+(x-spur[0])*.8,spur[1]+8,-20)); bud(sc,R,at,L,5,4)
     return sc
-def keytap(t, o=1.):                      # Kikuzakura: a hundred narrow petals, opening from the outside in
-    sc=Scene(*SIZE['keytap']); a=wave(t); at=np.array([112+a*2,112+1.5*wave(t,2),0]); R=rot(-16+3*wave(t,1,.2),12+4*a,3*a)
-    o=.15+.85*o; N=112; gold=137.508
-    tube(sc,(232,30,-60),(150,146,-48),3,2.4,4,mid=(214,118,-60)); tube(sc,(150,146,-48),hang(at,R,18),2.4,2.6,4)
+def keytap(t):                      # Kikuzakura: a hundred narrow petals
+    sc=Near(*SIZE['keytap'],*NEAR['keytap']); a=wave(t); at=np.array([112+a*2,112+1.5*wave(t,2),0]); R=rot(-16+3*wave(t,1,.2),12+4*a,3*a)
+    N=112; gold=137.508
+    tube(sc,(172,308,-60),(130,220,-60),3.8,3.4,4,mid=(158,246,-60)); tube(sc,(130,220,-60),hang(at,R,18),3.4,2.4,4,mid=(96,190,-56))
     for ph,L,s_,x,y in ((-62,96,1,176,138),(82,74,2,150,144),(166,128,3,150,146)): leaf(sc,rot(-10,2*wave(t,1,ph/360)),(x,y,-56),ph+2*wave(t,1,.1),L,3,seed=s_)
     g=np.random.default_rng(8); J=g.uniform(-1,1,(N,5))
     for i in range(N):
-        k=i/(N-1); j=J[i]; mine=float(ease((o*1.75-k*.75)))
-        L=(76-46*k**.8)*(1+.11*j[0])*(.74+.26*mine); lift=80*(1-mine)+(-14+90*k**.85+13*j[1])*mine; bend=26*(1-mine)+(-10+34*k+26*j[2])*mine
-        petal(sc,R,at,i*gold+13*j[3]*mine,L,twist=26*j[4]*mine,wide=.21+.05*k+.05*(1-mine),lift=lift,bend=bend,cup=.6,notch=.12,nw=.06,ruffle=.06,r0=9*(1-k)*mine+1,z0=k*20*mine,seed=i,vein=.0,
-              ramp=0,tone=lambda s,u,k=k,m=mine:.18+.16*(1-k)*m+.52*s**1.1+.05*((i%3)-1),blush=lambda s,u,m=mine:np.clip(1.05-m*(.75+.35*s),0,1),dens=.62)
+        k=i/(N-1); j=J[i]
+        petal(sc,R,at,i*gold+13*j[3],(76-46*k**.8)*(1+.11*j[0]),twist=26*j[4],wide=.21+.05*k,lift=-14+90*k**.85+13*j[1],bend=-10+34*k+26*j[2],cup=.6,notch=.12,nw=.06,ruffle=.06,
+              r0=9*(1-k)+1,z0=k*20,seed=i,vein=.0,ramp=0,tone=lambda s,u,k=k:.18+.16*(1-k)+.52*s**1.1+.05*((i%3)-1),blush=lambda s,u:np.clip(.30-.35*s,0,1),dens=.62)
     return sc
 def grabbit(t):                     # weeping cherry: a few flowers on two thin branches that hang and sway
     sc=Scene(*SIZE['grabbit'])
     # each branch: foot, length, depth, phase; its flowers: how far down, side, size, nod, turn; its buds
     for x0,ln,z,ph,flowers,buds in (
-            (186,266,0,0,((.50,-1,46,-22,-20),(.72,1,40,-30,26)),((.85,-1,17),(1,0,16))),
-            (74,196,-26,.3,((.72,-1,31,-26,-24),),((.88,1,13),(1,0,12)))):
+            (186,266,0,0,((.27,1,34,-26,24),(.50,-1,46,-22,-20),(.72,1,40,-30,26)),((.85,-1,17),(1,0,16))),
+            (74,196,-26,.3,((.36,-1,27,-24,-22),(.54,1,25,-30,22),(.74,-1,31,-26,-24)),((.88,1,13),(1,0,12)))):
         k=np.linspace(0,1,int(ln*2.2))
         c=np.stack([x0-ln*.10*np.sin(pi*k*.5)+ln*.06*k**1.5*np.sin(tau*(t+ph-.20*k))+ln*.018*k*np.sin(tau*(2*t+ph-.35*k)),-8+ln*k,np.full_like(k,z)],1)
         wide(sc,c,2.5-1.5*k,3,.55); sl=np.gradient(c[:,0],c[:,1])
@@ -101,12 +103,14 @@ def over(a,b):
     """b over a"""
     o=a.copy(); m=b[...,3]>0; o[m]=b[m]; return o
 DUSK={k:np.array(v) for k,v in {'hanami':(.70,.53,.61),'keytap':(.58,.47,.53),'grabbit':(.68,.55,.61),'dropshift':(.80,.78,.68),'keyglow':(.80,.70,.74)}.items()}
-def art(app, t, dark=True, **how):
-    im=globals()[app](t, **how).draw(INK[app],edge=0 if dark else .36)
+def art(app, t, dark=True):
+    im=globals()[app](t).draw(INK[app],edge=0 if dark else .36)
     if app=='keyglow':
         w,h=SIZE[app]; p=.62+.38*wave(t,1,-.1)
         im=over(halo(w,h,62+3*wave(t),216,138,p,(255,74,160) if dark else (255,120,182),top=.62 if dark else .5),im)
         lit=im[...,3]==255; im[lit,:3]=np.minimum(255,im[lit,:3]*(1+.10*round(p*4)/4)).astype(np.uint8)
     if dark:                                  # by dusk: dimmer and warmer than laid on thinly, which greys it
-        k=im[...,3]==255; im[k,:3]=np.round(im[k,:3]*DUSK[app]).astype(np.uint8)
+        k=im[...,3]==255; c=im[k,:3]*DUSK[app]
+        if app in NEAR: g=c.mean(1,keepdims=True); c=np.clip((g+(c-g)*1.25)*.62,0,255)      # deeper still, right behind the words
+        im[k,:3]=np.round(c).astype(np.uint8)
     return im

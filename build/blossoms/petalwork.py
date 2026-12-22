@@ -48,6 +48,15 @@ class Scene:
             out[m,:3] = np.round(a[q]*(1-s)+b[q]*s); out[m,3]=255
         return out
 
+class Near(Scene):
+    """the same, k times as big: mid, in the drawing's own measure, comes to lie at (x, y)"""
+    def __init__(self, w, h, mid, at, k):
+        super().__init__(w, h); self.mid, self.at, self.k = np.array([*mid,0.]), np.array([*at,0.]), k
+    def add(self, p, tone, ramp, blush=0., own=None):
+        self.n += 1; q = (p-self.mid)*self.k+self.at
+        for dx in (0,.95):                    # four of each point, so that none of the bigger grid is missed
+            for dy in (0,.95): super().add(q+np.array([dx,dy,0.]), tone, ramp, blush, own=self.n)
+
 def hexs(s): return [tuple(int(c[i:i+2],16) for i in (0,2,4)) for c in s.split()]
 
 def petal(sc, R, at, phi, L, wide=.42, lift=20, bend=-10, cup=.5, notch=.10, nw=.10, ruffle=0., r0=2, z0=0,

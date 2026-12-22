@@ -723,7 +723,7 @@ class LauncherWindow(QWidget):
         self.setObjectName('launcher')
         theme.frost(self)
         # In place of the photo Settings has (the user's choice, 2026-12-22): a Somei Yoshino, and its petals falling
-        self.blossom = Blossom(self, theme.BLOSSOM, nudge=(0, 6), strength=(0.95, 0.8), bed=False)
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.95, 0.62), dims=False, bed=False)
         self.petals = Petals(self)
         theme.closes_on_escape(self)
         layout = QVBoxLayout(self)

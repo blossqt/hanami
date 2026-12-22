@@ -1,5 +1,5 @@
 r"""The cherry blossom behind the cards of Hanami's window: when it moves, what it repaints, its
-drawings, and the words over it - offscreen.
+drawings, and where it lies - offscreen.
 
     %LOCALAPPDATA%\HanamiBuild\venv\Scripts\python.exe tests\test_blossom.py
 """
@@ -15,7 +15,7 @@ os.environ.update(QT_QPA_PLATFORM='offscreen', HANAMI_SETTINGS=str(WORK / 'hanam
                   HANAMI_FEEL_LOG=str(WORK / 'feel.log'), SUITE_MOTION='1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6.QtCore import QEventLoop, QPoint, QRect, QTimer  # noqa: E402
+from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 qt = QApplication.instance() or QApplication([])
@@ -105,8 +105,31 @@ class BlossomTest(unittest.TestCase):
         del self.window.update
         self.assertGreaterEqual(len(asked), 30)
         place = self.blossom.rect()
-        self.assertTrue(all(rect == (place,) for rect in asked), asked[:3])
-        self.assertLess(place.width() * place.height(), self.window.width() * self.window.height())
+        self.assertTrue(all(place.adjusted(-1, -1, 1, 1).contains(rect) for rect, in asked), asked[:3])
+        self.assertTrue(all(rect.height() < 0.7 * place.height() for rect, in asked[:20]), 'not the branch, which is still')
+
+    def test_a_step_leaves_what_the_whole_frame_drawn_again_would(self):
+        self.blossom._timer.stop()
+        place = self.blossom.rect()
+        for ratio in (1.0, 1.25, 1.5, 2.0):
+            self.blossom._picture_key = None
+            for at in range(8):
+                self.blossom.at = at
+                stepped = self.blossom._frame(place, ratio).toImage()
+                self.blossom._picture_key = None
+                self.assertEqual(stepped, self.blossom._frame(place, ratio).toImage(), (ratio, at))
+
+    def test_it_lies_in_the_middle_and_its_branch_reaches_the_edges(self):
+        for width, height in ((600, 420), (950, 610), (1536, 864), (2560, 1400)):
+            self.window.resize(width, height)
+            run(20)
+            place, (x, y) = self.blossom.rect(), self.blossom.drawings.middle
+            self.assertGreaterEqual(place.x() + place.width(), self.window.width() - 1)
+            self.assertLessEqual(place.y(), 0)
+            if width < 1500:
+                cell = place.width() / self.blossom.drawings.width
+                self.assertAlmostEqual(place.x() + x * cell, self.window.width() / 2, delta=2)
+                self.assertAlmostEqual(place.y() + y * cell, self.window.height() / 2, delta=2)
 
     def test_every_frame_decodes(self):
         drawings = self.blossom.drawings
@@ -122,43 +145,13 @@ class BlossomTest(unittest.TestCase):
         drawings = self.blossom.drawings
         count = drawings.clips['loop'][1]
         for dark in (True, False):
-            frames = [bytes(drawings.image('loop', at, dark).constBits()) for at in range(count)]
+            frames = [bytes(drawings.image('loop', at, dark).constBits())[::11] for at in range(count)]
 
             def apart(a, b):
                 return sum(map(abs, map(int.__sub__, frames[a], frames[b]))) / len(frames[a])
 
             steps = [apart(at, at + 1) for at in range(count - 1)]
             self.assertLessEqual(apart(count - 1, 0), 1.25 * max(steps), dark)
-
-    def test_it_dims_under_a_cards_description(self):
-        self.blossom._timer.stop()
-        self.assertTrue(any(card.about.isVisible() for card in self.window.cards.values()), 'cards in full')
-        place = self.blossom.rect()
-        over = []
-        for card in self.window.cards.values():
-            about = card.about
-            if about.isVisible() and not about.visibleRegion().isEmpty():
-                box = QRect(about.mapTo(self.window, QPoint(0, 0)), about.size())
-                if box.intersects(place):
-                    over.append(box)
-        self.assertTrue(over, 'a description runs over the flower')
-        self.blossom._find_words()
-        words = suitebloom.words_over(self.window, place)
-        self.assertTrue(any(found.intersects(box) for found in words for box in over), (words, over))
-
-        def alpha():
-            self.blossom._picture_key = None
-            image = self.blossom._frame(place, self.window.devicePixelRatioF()).toImage()
-            total = 0
-            for box in over:
-                box = box.intersected(place).translated(-place.topLeft())
-                total += sum(image.pixelColor(x, y).alpha() for x in range(box.left(), box.right() + 1)
-                             for y in range(box.top(), box.bottom() + 1))
-            return total
-
-        dimmed = alpha()
-        self.blossom._words = ()
-        self.assertLess(dimmed, 0.8 * alpha())
 
     def test_the_petals_paint_after_the_flower(self):
         drawn = []
