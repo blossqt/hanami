@@ -1677,12 +1677,12 @@ class Controller(QObject):
                 if app.name in self.jobs:
                     self.jobs[app.name].unasked = True
 
-    def _updating_itself(self, app) -> bool:
+    def _updating_itself(self, app, home: Path | None = None) -> bool:
         """Whether an app with its own updater has just closed for that: it unpacks its new version as
         <folder>.update, and once closed swaps it in. An old one was only left behind."""
         if not app.updates_itself:
             return False
-        home = self.built_here(app.name) or catalog.install_dir(app)
+        home = home or self.built_here(app.name) or catalog.install_dir(app)
         try:
             return time.time() - installer.beside(home, '.update').stat().st_mtime < 3600
         except OSError:
@@ -1925,7 +1925,7 @@ class Controller(QObject):
         """Is a program running from the app's install folder? Another copy, such as
         a build of it elsewhere, doesn't stand in an install's way."""
         job = self.jobs.get(name)
-        home = job.home if job is not None and job.home is not None else catalog.install_dir(catalog.find(name))
+        home = (job.home if job is not None else None) or self.built_here(name) or catalog.install_dir(catalog.find(name))
         folder = os.path.normcase(str(home)) + os.sep
         return any(path.startswith(folder) for path in win32.running_programs())
 
@@ -2000,12 +2000,24 @@ class Controller(QObject):
                 self._job_finished(name, 'Cancelled.')
             return
         job.staged = staged
-        if job.unasked and (self._holding(name) or self._updating_itself(catalog.find(name))):
-            self._job_finished(name, 'Cancelled.')      # opened meanwhile: not closed under anyone's hands, but
-            return                                      # tried again once it closes
+        if job.unasked and not self._still_wanted(job):
+            self._job_finished(name, 'Cancelled.')
+            return
         job.restart = (job.kind == 'install' or self._holding(name)) and not catalog.find(name).module
         job.phase = 'quit'
         self._when_quit(job, self._place)
+
+    def _still_wanted(self, job: _Job) -> bool:
+        """Whether an update nobody asked for may go in, now it is downloaded. Not if the app was opened
+        meanwhile (it isn't closed for it: tried again once it closes), or updated itself, or is just
+        doing so - its folder is gone for a moment then."""
+        app = catalog.find(job.name)
+        home = job.home or catalog.install_dir(app)
+        exe = home / app.exe_name
+        if self._holding(job.name) or self._updating_itself(app, home) or not exe.is_file():
+            return False
+        have = self._read_version(job.name, exe)
+        return not have or releases.is_newer(job.release.version, have)
 
     def _place(self, job: _Job) -> None:
         app = catalog.find(job.name)

@@ -948,18 +948,38 @@ class CheckOneAppTests(_Controlled):
                 self.assertFalse(self.controller._updating_itself(grabbit), 'left behind by an update that failed')
                 self.assertFalse(self.controller._updating_itself(hanami.catalog.BY_NAME['Keyglow']))
 
-    def test_an_app_opened_while_its_update_downloads_is_not_closed_for_it(self):
+    def prepared(self, unasked=True, holding=False, exe=True, have='1.0.0', new=False):
+        """Whether an update goes on (to _when_quit) once downloaded; if not, it is thrown away."""
+        from types import SimpleNamespace as Space
         from unittest import mock
-        for unasked in (True, False):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder) / 'Grabbit'
+            home.mkdir()
+            if exe:
+                (home / 'Grabbit.exe').write_bytes(b'')
+            if new:
+                (Path(folder) / 'Grabbit.update').mkdir()
             job = self.controller.jobs['Grabbit'] = hanami._Job('Grabbit', 'update')
-            job.unasked = unasked
-            with mock.patch.object(self.controller, '_holding', lambda name: True), \
+            job.unasked, job.home, job.release = unasked, home, Space(version='1.1.0')
+            with mock.patch.object(self.controller, '_holding', lambda name: holding), \
+                    mock.patch.object(self.controller, '_read_version', lambda name, exe: have), \
                     mock.patch.object(self.controller, '_when_quit') as quits, \
                     mock.patch.object(hanami.installer, 'throw_away') as thrown:
-                self.controller._job_prepared('Grabbit', 'staged')
-            self.assertEqual((quits.called, thrown.called, 'Grabbit' in self.controller.jobs),
-                             (not unasked, unasked, not unasked), 'asked for: closed for it, as before')
+                self.controller._job_prepared('Grabbit', Path(folder) / 'staged')
+            self.assertEqual((thrown.called, 'Grabbit' in self.controller.jobs), (not quits.called, quits.called))
             self.controller.jobs.pop('Grabbit', None)
+            return quits.called
+
+    def test_an_app_opened_while_its_update_downloads_is_not_closed_for_it(self):
+        self.assertTrue(self.prepared())
+        self.assertFalse(self.prepared(holding=True))
+        self.assertTrue(self.prepared(unasked=False, holding=True), 'asked for: closed for it, as before')
+
+    def test_an_app_that_updated_itself_meanwhile_is_left_alone(self):
+        self.assertFalse(self.prepared(new=True), 'about to swap its own new version in')
+        self.assertFalse(self.prepared(exe=False), 'doing so: its folder is gone for a moment')
+        self.assertFalse(self.prepared(have='1.1.0'))
+        self.assertFalse(self.prepared(have='1.2.0'), 'never an older one over a newer')
 
     def test_homework_hub_not_the_newest_release_is_offered_it(self):
         from hanami import releases
