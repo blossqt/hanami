@@ -81,7 +81,7 @@ def write(file, size, fps, clips, frames):
     for name, count in clips:
         places[name] = [at, count]
         at += count
-    head = json.dumps({'width': size[0], 'height': size[1], 'fps': fps, 'clips': places, 'turn': 1,
+    head = json.dumps({'width': size[0], 'height': size[1], 'fps': fps, 'clips': places,
                        'margins': [0, 0, 0, 0], 'sizes': [len(f) for f in frames]}).encode()
     file.write_bytes(b'BLM1' + struct.pack('<I', len(head)) + head + b''.join(frames))
     print(file.name, len(frames), 'frames', round(file.stat().st_size / 1024), 'KB')

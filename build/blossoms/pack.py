@@ -41,6 +41,8 @@ def main():
     packed = [zlib.compress(struct.pack('<H', len(c)) + c[:, 0].tobytes() + c[:, 1].tobytes()
                             + a[top:foot, left:right].tobytes(), 9) for a, c in frames]
     w, h = SIZE[app]
+    if right > w or foot > h:
+        raise SystemExit(f'{app}: its size has to be even')
     head = {'width': int(right - left), 'height': int(foot - top), 'fps': FPS, 'clips': {'loop': [0, n]},
             'margins': [int(left), int(top), int(w - right), int(h - foot)],
             'moves': [moved(frames[i - 1], frames[i], left, top) for i in range(n)], 'sizes': [len(p) for p in packed]}

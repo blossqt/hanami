@@ -1,7 +1,7 @@
 """The close-ups: one kind of cherry for each app, as the user chose them (2026-12-22). Each takes t (0 to 1, round its loop) and returns an RGBA picture in art pixels."""
 from petalwork import *
 T = {'hanami':12.,'keytap':12.,'grabbit':12.,'dropshift':18.,'keyglow':10.}      # s a loop
-SIZE = {'hanami':(740,580),'keytap':(530,640),'grabbit':(250,290),'dropshift':(250,215),'keyglow':(205,335)}
+SIZE = {'hanami':(740,580),'keytap':(530,640),'grabbit':(250,290),'dropshift':(250,215),'keyglow':(206,336)}      # even
 # These two lie in the middle of their windows, twice as big: what comes to the middle, where that is in the
 # drawing, how many times as big. The branch or the stalk goes on as far as a window's edge can be from there.
 NEAR = {'hanami':((118,140),(215,396),2.),'keytap':((112,104),(230,215),2.1)}

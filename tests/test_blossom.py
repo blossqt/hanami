@@ -145,7 +145,10 @@ class BlossomTest(unittest.TestCase):
         drawings = self.blossom.drawings
         count = drawings.clips['loop'][1]
         for dark in (True, False):
-            frames = [bytes(drawings.image('loop', at, dark).constBits())[::11] for at in range(count)]
+            frames = []
+            for at in range(count):
+                image = drawings.image('loop', at, dark)        # named, so that its memory is there to be read
+                frames.append(bytes(image.constBits())[::11])
 
             def apart(a, b):
                 return sum(map(abs, map(int.__sub__, frames[a], frames[b]))) / len(frames[a])
