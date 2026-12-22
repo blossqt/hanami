@@ -22,7 +22,8 @@ from . import theme
 
 COUNT = 16
 STEP_MS = 100               # between steps while they fall
-WAIT_MS = 5000              # between looks at whether they may again: on battery, or with animations off
+WAIT_MS = 5000              # between looks at whether they may again: on battery, with animations off, or
+                            # in a window Qt has as active while Windows has another in front
 _CELL = 3                   # px: a sprite's pixel
 _WIDE, _TALL = 4, 3         # a sprite, in its pixels
 # Face on, tilted, edge on, the other side: which ink each is drawn in, and its pixels.
@@ -72,9 +73,8 @@ class Petals(QObject):
         window = self._window
         return window.isVisible() and not window.isMinimized() and window.isActiveWindow()
 
-    @staticmethod
-    def _allowed() -> bool:
-        return theme.motion_on() and not win32.on_battery()
+    def _allowed(self) -> bool:
+        return theme.motion_on() and win32.in_front(int(self._window.winId())) and not win32.on_battery()
 
     def falling(self) -> bool:
         return self._timer.isActive() and self._timer.interval() == STEP_MS

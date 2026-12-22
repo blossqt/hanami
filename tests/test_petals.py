@@ -23,6 +23,8 @@ qt = QApplication.instance() or QApplication([])
 from hanami.ui import petals, theme  # noqa: E402
 from hanami.ui.launcher import LauncherWindow  # noqa: E402
 
+IN_FRONT = petals.win32.in_front    # the real one, stood in for below
+
 
 def run(ms):
     loop = QEventLoop()
@@ -32,8 +34,9 @@ def run(ms):
 
 class PetalsTest(unittest.TestCase):
     def setUp(self):
-        self.battery, self.motion, self.used = False, True, True
+        self.battery, self.motion, self.used, self.front = False, True, True, True
         for owner, name, stand_in in ((petals.win32, 'on_battery', lambda: self.battery),
+                                      (petals.win32, 'in_front', lambda hwnd: self.front),
                                       (theme, 'motion_on', lambda: self.motion)):
             self.addCleanup(setattr, owner, name, getattr(owner, name))
             setattr(owner, name, stand_in)
@@ -89,6 +92,16 @@ class PetalsTest(unittest.TestCase):
         self.assertTrue(self.petals.falling())
         self.assertTrue(self.moved())
 
+    def test_active_to_qt_but_not_in_front(self):
+        """Opened without the focus, Qt still had the window as active (seen on Windows)."""
+        self.front = False
+        run(250)
+        self.assertFalse(self.petals.falling())
+        self.assertFalse(self.moved())
+        self.front = True
+        self.petals._tick()
+        self.assertTrue(self.moved())
+
     def test_animations_off_in_windows(self):
         self.motion = False
         run(250)
@@ -137,6 +150,9 @@ class PetalsTest(unittest.TestCase):
 
     def test_battery_is_read(self):
         self.assertIsInstance(petals.win32.on_battery(), bool)
+
+    def test_a_window_that_is_not_there_is_not_in_front(self):
+        self.assertFalse(IN_FRONT(1))
 
 
 if __name__ == '__main__':

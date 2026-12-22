@@ -55,6 +55,16 @@ def on_battery() -> bool:
     return bool(kernel32.GetSystemPowerStatus(ctypes.byref(status))) and status.mains == 0
 
 
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
+
+
+def in_front(hwnd: int) -> bool:
+    """Whether that window is the one in front, as Windows has it: Qt can take a window that opened
+    without the focus for the active one."""
+    return (user32.GetForegroundWindow() or 0) == hwnd
+
+
 # --------------------------------------------------------------------------- icons
 
 def exe_icon(path: Path, size: int):
