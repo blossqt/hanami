@@ -18,6 +18,8 @@ Written once, here in Hanami, and copied into each app:
                     a sign-in task in place of the Run key's slow queue
     suiteocr.py     Dropshift: Windows' text recognition
     suiteweb.py     Grabbit and Dropshift: a site's full-size picture, and its robot check
+    leakcheck       every public repo: build\\leakcheck.py, its CI job and test, which stop
+                    personal details before they are public (each repo's allow list is its own)
     release kit     build\\release.py, release.ps1 and ed25519.py: publishing a
                     release Hanami will install (apps without a release
                     process of their own - Grabbit and Homework Hub have theirs -
@@ -47,6 +49,9 @@ DOCKLINE = DOCKLINE_ROOT / 'app' / 'dockline'
 # version is kept in app\hanamivoice\__init__.py, where release.py reads an app's.
 RELEASED_BY_THE_KIT = [DOCUMENTS / 'Keytap' / 'build', DOCUMENTS / 'Dropshift' / 'build', DOCUMENTS / 'Keyglow' / 'build',
                        DOCKLINE_ROOT / 'build', DOCUMENTS / 'HanamiVoice' / 'build']
+# Every public repo: the check that keeps personal details out of commits, pushes and releases.
+GUARDED = [folder.parent for folder in RELEASED_BY_THE_KIT] + [DOCUMENTS / 'Grabbit']
+GUARDED_BUILD = [root / 'build' for root in GUARDED]
 
 COPIES = {
     ROOT / 'app' / 'hanami' / 'suitelink.py': QT_APPS + [KEYGLOW, DOCKLINE, DOCUMENTS / 'homework-hub'],
@@ -65,6 +70,9 @@ COPIES = {
     ROOT / 'app' / 'hanami' / 'ed25519.py': [ROOT / 'build'] + RELEASED_BY_THE_KIT,
     ROOT / 'build' / 'release.py': RELEASED_BY_THE_KIT,
     ROOT / 'build' / 'release.ps1': RELEASED_BY_THE_KIT,
+    ROOT / 'build' / 'leakcheck.py': GUARDED_BUILD,
+    ROOT / 'tests' / 'test_leakcheck.py': [root / 'tests' for root in GUARDED],
+    ROOT / '.github' / 'workflows' / 'leakcheck.yml': [root / '.github' / 'workflows' for root in GUARDED],
 }
 
 

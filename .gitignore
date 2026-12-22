@@ -3,3 +3,11 @@ __pycache__/
 /dist/
 /build/hanami.ico
 /.dev/
+# Craft Anything's own files: its log names this PC's folders
+/build-activity.log
+/craft.json
+/feed.json
+/usage.json
+/inbox/
+/investigation.cany/
+/capture/
