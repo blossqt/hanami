@@ -149,11 +149,12 @@ class AppCard(QFrame):
         self._shape = None              # what it shows, as far as its size and buttons go
         self.before_change = None       # called just before that changes: the window's morph
         layout = self.row = QHBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(16)
         self.icon = QLabel()
         self.icon.setFixedSize(_ICON, _ICON)
-        layout.addWidget(self.icon, 0, Qt.AlignTop)   # its top level with the top of the name's capitals (the user's wish)
+        self.icon_place = QVBoxLayout()               # its top level with the top of the name's capitals (the user's wish)
+        self.icon_place.addWidget(self.icon, 0, Qt.AlignTop)
+        layout.addLayout(self.icon_place)
         # The gaps the eye sees (Keytap\.dev\spacing\BRIEF.md), 16 between the name
         # and what the app does and between that and the buttons (the user's wish: the same), 16
         # padding all round. The buttons sit at the foot, so a row of cards has them on one line.
@@ -164,19 +165,16 @@ class AppCard(QFrame):
         heading.setSpacing(8)
         name = self.name = _serif(app.name, 13)
         heading.addWidget(name, 0, Qt.AlignTop)
-        name.setContentsMargins(0, -self._caps_below_top_of(name), 0, 0)   # its capitals' top level with the icon's
         self.version = _label('', theme.TYPE['caption'], role='dim')
         # Centred on the name's capitals (the user's wish), not on its baseline: both boxes are their
         # ink, the name's from the top of its capitals
         cap = self._cap = QFontMetricsF(name.font()).capHeight()
         self._version_drop = max(0, round((cap - QFontMetricsF(self.version.font()).capHeight()) / 2))
-        self.version.setContentsMargins(0, self._version_drop, 0, 0)
         heading.addWidget(self.version, 0, Qt.AlignTop)
         heading.addStretch(1)
-        corner = QHBoxLayout()                      # the dot right by the ⋯, which its own padding parts it from
+        corner = self.corner = QHBoxLayout()                      # the dot right by the ⋯, which its own padding parts it from
         corner.setSpacing(0)
         self.dot = _Dot()
-        self.dot.setFixedHeight(round(cap))          # as tall as the name's capitals, so centred on them
         corner.addWidget(self.dot, 0, Qt.AlignTop)
         self.more = QToolButton()
         self.more.setObjectName('moreButton')
@@ -185,13 +183,12 @@ class AppCard(QFrame):
         self.more.setPopupMode(QToolButton.InstantPopup)
         self.more.setCursor(Qt.PointingHandCursor)
         self.more.setToolTip('More')
-        self.more.setFixedSize(28, round(cap))      # as tall as the name's capitals, centred on them;
-                                                    # as narrow as its dots, so the running dot sits by them
         self.menu = QMenu(self.more)
         self.more.setMenu(self.menu)
         corner.addWidget(self.more, 0, Qt.AlignTop)
         heading.addLayout(corner)
         text.addLayout(heading)
+        self._level_heading(False, 0)
         self.gap_name = QSpacerItem(0, 16, QSizePolicy.Minimum, QSizePolicy.Fixed)
         text.addItem(self.gap_name)
         about = self.about = _label(app.description, theme.TYPE['small'], role='dim')
@@ -289,7 +286,8 @@ class AppCard(QFrame):
             inner = width - self._border() - 2 * _SLIM_PAD - self._slim_button_h() - 12
             return self.slim_height() + self._status_height(inner, 8)
         inner = width - self._border() - 2 * _ROOMY_PAD - _ICON - 16
-        height = max(self.name.sizeHint().height(), round(self._cap)) + 16 + self._slim_button_h()
+        over = self._caps_below_top()           # the heading starts that far into the card's padding
+        height = max(self.name.sizeHint().height(), round(self._cap) + over) - over + 16 + self._slim_button_h()
         height += self._status_height(inner, 16)
         if tier == FULL:
             if self._about_h[0] != inner:
@@ -312,29 +310,16 @@ class AppCard(QFrame):
                 self.heading.removeItem(self.actions)
                 self.column.addLayout(self.actions)
             self.push.changeSize(0, 0, QSizePolicy.Fixed if slim else QSizePolicy.Expanding, QSizePolicy.Minimum)
-            pad = _SLIM_PAD if slim else _ROOMY_PAD
-            self.row.setContentsMargins(pad, pad, pad, pad)
             self.row.setSpacing(12 if slim else 16)
             self.gap_actions.changeSize(0, 0 if slim else 16, QSizePolicy.Minimum, QSizePolicy.Fixed)
             self.status.layout().setContentsMargins(0, 8 if slim else 16, 0, 0)
-            # one line, the name's capitals level with the middle of the buttons
-            row = button_h if slim else round(self._cap)
-            # The name's box starts at its tallest letter (the k of Keytap, the H of Hub stand above
-            # the capitals) and a pixel over it: its capitals sit that much lower in the box, which
-            # left them 2-3 px under the middle of the icon (the user, 2026-11-27: "make sure the
-            # app names are centered against their icon"). Roomy, the capitals' top meets the icon's.
-            over = self._caps_below_top()
-            drop = ((button_h - round(self._cap)) // 2 if slim else 0) - over
-            self.name.setContentsMargins(0, drop, 0, 0)
-            self.version.setContentsMargins(0, drop + over + self._version_drop, 0, 0)
-            self.dot.setFixedHeight(row)
-            self.more.setFixedSize(28, row)
+            self._level_heading(slim, button_h)
             size = button_h if slim else _ICON
             self.icon.setFixedSize(size, size)
             # A card taller than its one line (the rows share the window's height): the line in the
             # middle, the icon with it. Roomy, the name stays at the top and the buttons at the foot.
             self.column.setStretch(0, 1 if slim else 0)
-            self.row.setAlignment(self.icon, Qt.AlignVCenter if slim else Qt.AlignTop)
+            self.icon_place.setAlignment(self.icon, Qt.AlignVCenter if slim else Qt.AlignTop)
             self._exe = None                # drawn afresh at its new size
         self.about.setVisible(tier == FULL)
         self.version.setVisible(tier < WORDS)
@@ -353,6 +338,29 @@ class AppCard(QFrame):
         self.column.invalidate()
         self._shown = None
         self.show_state(self._state)
+
+    def _level_heading(self, slim: bool, button_h: int) -> None:
+        """The name's capitals level with the top of the icon (roomy) or with the middle of the
+        buttons (one line), and the version, the dot and the ⋯ centred on them.
+
+        The name's box starts at its tallest letter (the k of Keytap, the H of Hub stand above the
+        capitals) and a pixel over it: its capitals sit that much lower in the box, which left them
+        2-3 px under the middle of the icon (the user, 2026-11-27: "make sure the app names are
+        centered against their icon"). Roomy, the card's padding gives way by that much and the icon
+        keeps its place; raising the name within its box instead cut the tops off its letters at
+        125% (Dropshift's D, 2026-12-22)."""
+        cap, over = round(self._cap), self._caps_below_top()
+        if slim:
+            pad, drop, raised, row = _SLIM_PAD, (button_h - cap) // 2 - over, 0, button_h
+        else:
+            pad, drop, raised, row = _ROOMY_PAD, 0, over, cap
+        self.row.setContentsMargins(pad, pad - raised, pad, pad)
+        self.icon_place.setContentsMargins(0, raised, 0, 0)
+        self.name.setContentsMargins(0, drop, 0, 0)
+        self.version.setContentsMargins(0, drop + over + self._version_drop, 0, 0)
+        self.corner.setContentsMargins(0, raised, 0, 0)
+        self.dot.setFixedHeight(row)
+        self.more.setFixedSize(28, row)     # as narrow as its dots, so the running dot sits by them
 
     def _caps_below_top(self) -> int:
         return self._caps_below_top_of(self.name)
