@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QFileDialog, QFrame, QGraphicsOpacityEffect, QGri
 from .. import __version__, win32
 from ..catalog import BY_NAME, SUITE, installed_exe
 from . import icons, suiteicons, theme
+from .petals import Petals
 from .sound import SoundToggle
 
 
@@ -700,7 +701,8 @@ class LauncherWindow(QWidget):
         self.setWindowTitle('Hanami')
         self.setWindowIcon(icons.app_icon())
         self.setObjectName('launcher')
-        theme.frost(self, backdrop=theme.BACKDROP)
+        theme.frost(self)
+        self.petals = Petals(self)      # in place of the photo Settings has (the user's choice, 2026-12-22)
         theme.closes_on_escape(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(_ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN)
@@ -850,8 +852,13 @@ class LauncherWindow(QWidget):
         self.grid.invalidate()
         self.layout().activate()
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self.petals.paint(event)        # over the glass, under the cards
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.petals.place()
         self._fit()
         if self.morph.isVisible():
             self.morph.setGeometry(self.rect())

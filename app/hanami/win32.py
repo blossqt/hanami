@@ -40,6 +40,21 @@ shell32.SHChangeNotify.argtypes = [wintypes.LONG, wintypes.UINT, ctypes.c_void_p
 SHCNE_UPDATEITEM, SHCNF_PATHW, SHCNF_FLUSH = 0x00002000, 0x0005, 0x1000
 
 
+class _PowerStatus(ctypes.Structure):
+    _fields_ = [('mains', ctypes.c_ubyte), ('flag', ctypes.c_ubyte), ('percent', ctypes.c_ubyte),
+                ('saver', ctypes.c_ubyte), ('left', wintypes.DWORD), ('full', wintypes.DWORD)]
+
+
+kernel32.GetSystemPowerStatus.argtypes = [ctypes.POINTER(_PowerStatus)]
+kernel32.GetSystemPowerStatus.restype = wintypes.BOOL
+
+
+def on_battery() -> bool:
+    """Whether this PC runs on its battery now (never, on one without)."""
+    status = _PowerStatus()
+    return bool(kernel32.GetSystemPowerStatus(ctypes.byref(status))) and status.mains == 0
+
+
 # --------------------------------------------------------------------------- icons
 
 def exe_icon(path: Path, size: int):
