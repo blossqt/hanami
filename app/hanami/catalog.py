@@ -36,6 +36,8 @@ class SuiteApp:
     only_once_installed: bool = False
     # Has an updater of its own, so Hanami leaves a copy it didn't install to that.
     updates_itself: bool = False
+    # But only while it is open: closed, such a copy is updated by Hanami like any other.
+    updated_while_closed: bool = False
     # A part of Hanami, downloaded only when asked for (MODULES): installed, updated and removed as
     # an app is, but with no card, no window, no tray menu and no Start menu shortcut.
     module: bool = False
@@ -60,7 +62,7 @@ SUITE = (
     SuiteApp('Grabbit', 'Downloads videos, photo posts, torrents and files from links.', 'Grabbit.exe',
              _DOCUMENTS / 'Grabbit' / 'dist' / 'Grabbit' / 'Grabbit.exe',
              'blossqt/grabbit', '73c12e6787d3b5271ef6e3d3cca0a3e63c9c1aae998c5e390e94ef367b0e7c20',
-             startup_args=('--startup',), updates_itself=True),
+             startup_args=('--startup',), updates_itself=True, updated_while_closed=True),
     SuiteApp('Homework Hub', 'Lists assignments due on Brightspace, Gradescope and Pearson MyLab.', 'HomeworkHub.exe',
              _DOCUMENTS / 'homework-hub' / 'dist' / 'HomeworkHub.exe',
              'blossqt/homework-hub-releases', 'd7cfd2d285134baa76c7a45512b9d04ccb63601364bbaff1f7898c3eba479b20',
