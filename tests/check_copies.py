@@ -12,6 +12,8 @@ Written once, here in Hanami, and copied into each app:
                     each app's ui\\theme.py imports it and adds its own colours
     suitesettings.py the Qt apps, in ui\\ (Dockline: its package): settings windows' pages, sections
                     and switches, with suiteicons.py and Geist Serif
+    suitebloom.py   Keytap, Dropshift, Grabbit and Keyglow, in ui\\: the player of the animated cherry blossom
+                    behind their windows, as Hanami's own (each app's flower, blossom.bloom, is its own)
     suitelog.py     the Qt apps and Homework Hub: a windowed exe's prints, tracebacks and
                     native crashes, in a log
     suitestart.py   the apps that start with Windows themselves (Keytap, Dropshift, Dockline):
@@ -61,6 +63,7 @@ COPIES = {
     ROOT / 'app' / 'hanami' / 'ui' / 'suiteicons.py': [app / 'ui' for app in QT_APPS + [KEYGLOW]] + [DOCKLINE],
     ROOT / 'app' / 'hanami' / 'ui' / 'GeistSerif-Regular.ttf': [app / 'ui' for app in QT_APPS + [KEYGLOW]] + [DOCKLINE],
     ROOT / 'app' / 'hanami' / 'ui' / 'GeistSerif-OFL.txt': [app / 'ui' for app in QT_APPS + [KEYGLOW]] + [DOCKLINE],
+    ROOT / 'app' / 'hanami' / 'ui' / 'suitebloom.py': [app / 'ui' for app in QT_APPS + [KEYGLOW]],     # not Dockline
     ROOT / 'app' / 'hanami' / 'suitelog.py': QT_APPS + [KEYGLOW, DOCUMENTS / 'homework-hub'],
     ROOT / 'app' / 'hanami' / 'suitestart.py': [DOCUMENTS / 'Keytap' / 'app' / 'keytap',
                                                 DOCUMENTS / 'Dropshift' / 'app' / 'dropshift', DOCKLINE],

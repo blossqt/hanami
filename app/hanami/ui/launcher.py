@@ -19,6 +19,7 @@ from ..catalog import BY_NAME, SUITE, installed_exe
 from . import icons, suiteicons, theme
 from .petals import Petals
 from .sound import SoundToggle
+from .suitebloom import Blossom
 
 
 def _serif(text: str, size: float) -> QLabel:
@@ -721,7 +722,9 @@ class LauncherWindow(QWidget):
         self.setWindowIcon(icons.app_icon())
         self.setObjectName('launcher')
         theme.frost(self)
-        self.petals = Petals(self)      # in place of the photo Settings has (the user's choice, 2026-12-22)
+        # In place of the photo Settings has (the user's choice, 2026-12-22): a Somei Yoshino, and its petals falling
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.95, 0.62), dims=False, bed=False)
+        self.petals = Petals(self)
         theme.closes_on_escape(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(_ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN)
@@ -873,7 +876,11 @@ class LauncherWindow(QWidget):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        self.petals.paint(event)        # over the glass, under the cards
+        painter = QPainter(self)        # over the glass, under the cards
+        painter.setClipRegion(event.region())
+        self.blossom.paint(painter, event.region())
+        painter.end()
+        self.petals.paint(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
