@@ -165,11 +165,7 @@ class AppCard(QFrame):
         name = self.name = _serif(app.name, 13)
         heading.addWidget(name, 0, Qt.AlignTop)
         self.version = _label('', theme.TYPE['caption'], role='dim')
-        # Centred on the name's capitals (the user's wish), not on its baseline: how far under their top
-        # the version's box starts, its digits a little way into it as the capitals are into theirs
-        cap = self._cap = QFontMetricsF(name.font()).capHeight()
-        self._version_drop = round((cap - QFontMetricsF(self.version.font()).capHeight()) / 2) \
-            - self._caps_below_top_of(self.version)
+        self._cap = QFontMetricsF(name.font()).capHeight()
         heading.addWidget(self.version, 0, Qt.AlignTop)
         heading.addStretch(1)
         corner = QHBoxLayout()                      # the dot right by the ⋯, which its own padding parts it from
@@ -363,10 +359,18 @@ class AppCard(QFrame):
         2-3 px under the middle of the icon (2026-11-27)."""
         drop = (row - round(self._cap)) // 2
         self.name.setContentsMargins(0, drop - self._caps_below_top(), 0, 0)
-        self.version.setContentsMargins(0, drop + self._version_drop, 0, 0)
+        self._name_drop = drop
+        self._level_version()
         self.held.changeSize(0, row, QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.dot.setFixedHeight(row)
         self.more.setFixedSize(28, row)     # as narrow as its dots, so the running dot sits by them
+
+    def _level_version(self) -> None:
+        """The version centred on the name's capitals (the user's wish), not on its baseline. Where its
+        digits are in its box goes by what it says, so this is done again when that changes."""
+        cap = QFontMetricsF(self.version.font()).capHeight()
+        drop = self._name_drop + round((self._cap - cap) / 2) - self._caps_below_top_of(self.version)
+        self.version.setContentsMargins(0, max(0, drop), 0, 0)
 
     def _caps_below_top(self) -> int:
         return self._caps_below_top_of(self.name)
@@ -450,6 +454,7 @@ class AppCard(QFrame):
         self._state = s
         self._show_icon(s.exe)
         self.version.setText(s.version or (s.latest if s.exe is None else ''))     # not here yet: the newest
+        self._level_version()
         self.name.setToolTip(self.version.text())     # still there to read where the version is hidden
         c = theme.colors()
         dim = c.dim.name()
