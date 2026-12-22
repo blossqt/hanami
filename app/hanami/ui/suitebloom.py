@@ -21,10 +21,10 @@ import time
 import zlib
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QAbstractListModel, QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
-from PySide6.QtWidgets import (QAbstractItemView, QLabel, QLineEdit, QPlainTextEdit, QStyle,
-                               QTextEdit, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
+                               QRadioButton, QStyle, QTextEdit, QWidget)
 
 from . import suitetheme as theme
 
@@ -44,6 +44,11 @@ class _Power(ctypes.Structure):
                 ('saver', ctypes.c_ubyte), ('left', ctypes.c_uint32), ('full', ctypes.c_uint32)]
 
 
+if sys.platform == 'win32':
+    _user32 = ctypes.WinDLL('user32')           # its own, so that the restype is only ours
+    _user32.GetForegroundWindow.restype = ctypes.c_void_p
+
+
 def on_battery() -> bool:
     if sys.platform != 'win32':
         return False
@@ -55,9 +60,7 @@ def in_front(window: QWidget) -> bool:
     """As Windows has it: Qt can take a window that opened without the focus for the active one."""
     if sys.platform != 'win32':
         return True
-    user32 = ctypes.WinDLL('user32')            # its own, so that the restype is only ours
-    user32.GetForegroundWindow.restype = ctypes.c_void_p
-    return (user32.GetForegroundWindow() or 0) == int(window.winId())
+    return (_user32.GetForegroundWindow() or 0) == int(window.winId())
 
 
 class _Drawings:
@@ -122,6 +125,7 @@ class Blossom(QObject):
         self._picture_key = None
         self._words: tuple = ()                 # the places of the words over it, in the window
         self._mask: QImage | None = None
+        self._mask_key = None
         self._looked = 0.0
         self._bed = _Bed(self, window) if bed else None
         self._timer = QTimer(self)
@@ -216,6 +220,7 @@ class Blossom(QObject):
         if self._bed is not None:
             self._bed.setGeometry(self.rect())
         self._looked = 0.0
+        self._picture_key = None
 
     def _show(self) -> None:
         if self._bed is not None:
@@ -229,18 +234,27 @@ class Blossom(QObject):
             QTimer.singleShot(0, self, self._check)         # once the window is as the event says
             if kind == QEvent.Show:
                 self._settle()
+                if self._bed is not None:       # not one of the parts that rise into place as the window opens
+                    self._bed.hide()
+                    QTimer.singleShot(0, self._bed, self._bed.show)
                 QTimer.singleShot(0, self, self._find_words)
             elif kind == QEvent.Hide:
-                self._picture = self._mask = self._picture_key = None
-        elif kind == QEvent.Resize:
+                self._picture = self._mask = self._picture_key = self._mask_key = None
+        elif kind in (QEvent.Resize, QEvent.DevicePixelRatioChange):      # or on a screen of another scale
             self._settle()
+            self._show()
             QTimer.singleShot(0, self, self._find_words)    # once the contents are laid out
         elif kind == QEvent.MouseButtonPress and self.turns and event.button() == Qt.LeftButton \
-                and self.petal_at(event.position().toPoint()):
+                and self._free(event.position().toPoint()) and self.petal_at(event.position().toPoint()):
             # Only a press nothing in the window took comes here: buttons, lists and fields keep theirs.
             self.toggle()
             return True
         return False
+
+    def _free(self, spot: QPoint) -> bool:
+        """Nothing disabled there: Qt passes a press on a disabled field on to the window."""
+        there = self._window.childAt(spot)
+        return there is None or there.isEnabled()
 
     def petal_at(self, spot: QPoint) -> bool:
         """Whether that spot of the window is on the flower itself, not on the glass beside it."""
@@ -259,13 +273,16 @@ class Blossom(QObject):
             return
         found = tuple(words_over(self._window, self.rect(), self._bed))
         if found != self._words:
-            self._words, self._mask = found, None
+            self._words = found
             self._picture_key = None
             self._show()
 
     def _shade(self, place: QRect) -> QImage:
         """How much of the flower is left where, small: it is smoothed as it is laid over it."""
-        if self._mask is None:
+        shut = self.clip == 'shut' or self.clip.startswith('close')       # or about to be
+        key = (place, theme.is_dark(), shut, self._words)
+        if key != self._mask_key:
+            self._mask_key = key
             dark = 0 if theme.is_dark() else 1
             small = QSize(place.width() // _SOFT + 1, place.height() // _SOFT + 1)
             under = QRegion()
@@ -273,7 +290,7 @@ class Blossom(QObject):
                 near = words.adjusted(-_ROOM, -_ROOM, _ROOM, _ROOM).translated(-place.topLeft())
                 under += QRect(QPoint(near.left() // _SOFT, near.top() // _SOFT),
                                QPoint(near.right() // _SOFT, near.bottom() // _SOFT))
-            flower = self.drawings.image(self.clip, self.at, not dark).scaled(small)
+            flower = self.drawings.image('shut' if shut else 'loop', 0, not dark).scaled(small)
             petals = [QPoint(x, y) for y in range(small.height()) for x in range(small.width())
                       if flower.pixelColor(x, y).alpha() == 255]
             much = sum(under.contains(spot) for spot in petals) > _MUCH * max(1, len(petals))
@@ -293,8 +310,6 @@ class Blossom(QObject):
         dark = theme.is_dark()
         key = (self.clip, self.at, dark, ratio, place.size())
         if key != self._picture_key:
-            if self._picture_key is not None and self._picture_key[2] != dark:
-                self._mask = None
             width, height = self._size(ratio)
             image = self.drawings.image(self.clip, self.at, dark)
             whole = width % image.width() == 0
@@ -307,7 +322,8 @@ class Blossom(QObject):
                 painter = QPainter(image)
                 painter.setCompositionMode(QPainter.CompositionMode_DestinationIn)
                 painter.setRenderHint(QPainter.SmoothPixmapTransform)
-                painter.drawImage(QRectF(0, 0, width, height), self._shade(place))
+                shade = self._shade(place)
+                painter.drawImage(QRectF(0, 0, shade.width() * _SOFT * ratio, shade.height() * _SOFT * ratio), shade)
                 painter.end()
             self._picture = QPixmap.fromImage(image)
             self._picture.setDevicePixelRatio(ratio)
@@ -325,30 +341,35 @@ class Blossom(QObject):
         painter.restore()
 
 
+_WORDED = (QLabel, QLineEdit, QTextEdit, QPlainTextEdit, QCheckBox, QRadioButton, QAbstractItemView)
+
+
 def words_over(window: QWidget, place: QRect, bed: QWidget | None = None) -> list[QRect]:
-    """Where in the window words are shown within that place: labels, fields and the rows of
-    lists and tables (a button has a ground of its own)."""
+    """Where in the window words are shown within that place: labels, fields, the rows of
+    lists and tables, and any widget that paints words of its own and says so (its property
+    'bloom_words'). A button has a ground of its own."""
     found = []
     for widget in window.findChildren(QWidget):
-        if widget is bed or not widget.isVisible() or not isinstance(
-                widget, (QLabel, QLineEdit, QTextEdit, QPlainTextEdit, QAbstractItemView)):
-            continue
+        if widget is bed or not widget.isVisible() or widget.window() is not window \
+                or not (isinstance(widget, _WORDED) or widget.property('bloom_words')):
+            continue                                        # (a dialog of the window's is a child of it too)
         seen = widget.visibleRegion().boundingRect()        # what a scrolled page shows of it
         if seen.isEmpty():
             continue
         seen.translate(widget.mapTo(window, QPoint(0, 0)))
         if not seen.intersects(place):
             continue
-        for words in _words_in(widget):
-            words = words.translated(widget.mapTo(window, QPoint(0, 0))) & seen & place
+        at = widget.mapTo(window, QPoint(0, 0))
+        for words in _words_in(widget, (seen & place).translated(-at)):
+            words = words.translated(at) & seen & place
             if not words.isEmpty():
                 found.append(words)
     return found
 
 
-def _words_in(widget: QWidget) -> list[QRect]:
-    if isinstance(widget, QAbstractItemView):
-        return _rows_in(widget)
+def _words_in(widget: QWidget, near: QRect) -> list[QRect]:
+    if isinstance(widget, QAbstractItemView) and not isinstance(widget, QHeaderView):
+        return _rows_in(widget, near)
     if isinstance(widget, QLabel):
         text = widget.text()
         if not text:
@@ -362,25 +383,27 @@ def _words_in(widget: QWidget) -> list[QRect]:
     return [widget.rect()]
 
 
-def _rows_in(view: QAbstractItemView) -> list[QRect]:
-    """The cells in sight that say something, or whose words the app paints itself."""
+def _rows_in(view: QAbstractItemView, near: QRect) -> list[QRect]:
+    """The cells near there that say something, or whose words the app paints itself."""
     model, port = view.model(), view.viewport()
     if model is None:
         return []
     off = port.mapTo(view, QPoint(0, 0))
-    found, y, height = [], 0, port.height()
-    while y < height:
+    near = near.translated(-off) & port.rect()
+    found, y, foot_of_all = [], max(0, near.top()), near.bottom()
+    while y <= foot_of_all:
         index = view.indexAt(QPoint(4, y))
         if not index.isValid():
             y += 8
             continue
         foot = y
-        for column in range(model.columnCount(index.parent())):
+        # a list model keeps columnCount to itself: it has one
+        for column in range(1 if isinstance(model, QAbstractListModel) else model.columnCount(index.parent())):
             cell = index.siblingAtColumn(column)
             box = view.visualRect(cell)
-            if box.isEmpty():
-                continue
             foot = max(foot, box.bottom())
+            if not box.intersects(near):
+                continue
             words = cell.data(Qt.DisplayRole)
             if words is None or str(words):
                 found.append((box & port.rect()).translated(off))

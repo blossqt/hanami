@@ -86,6 +86,12 @@ suite. **Start with Hanami:** whenever Hanami starts - at sign-in or opened
 by hand - it starts the apps ticked there that aren't running yet, in the
 background.
 
+Behind the cards is a Somei Yoshino blossom in pixel art, up close and moving gently, with petals
+falling past. It moves only while the window is the one in use and the PC is on mains power, and
+dims where words run over it. Each app has a blossom of its own; their drawings are made by
+`build\blossoms` (`python build\blossoms\pack.py hanami app\hanami\ui\blossom.bloom`, which needs
+numpy; no part of an app's build).
+
 ## Copy text from the screen
 
 Like Circle to Search on an Android phone: press **Ctrl+Alt+T** (or choose it in the tray) and
@@ -206,5 +212,5 @@ pipe and instance names of their own):
 
 ## Photo
 
-The cherry blossom faintly behind Hanami's windows is a photo by Mi Min on Unsplash
+The cherry blossom faintly behind Hanami's Settings is a photo by Mi Min on Unsplash
 (https://unsplash.com/photos/pkpqoBp11Jc), used under the Unsplash License.
