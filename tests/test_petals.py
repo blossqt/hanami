@@ -96,6 +96,7 @@ class PetalsTest(unittest.TestCase):
 
     def test_a_long_pause_is_no_leap(self):
         petal = self.petals._petals[0]
+        petal.down = 10.0
         before, self.petals._last = petal.down, time.perf_counter() - 60
         self.petals._tick()
         self.assertLess(petal.down - before, petal.speed * 0.3)
@@ -117,6 +118,18 @@ class PetalsTest(unittest.TestCase):
         run(50)
         lowest = max(y for _, y, _, _ in self.places()) / self.window.devicePixelRatioF()
         self.assertGreater(lowest, 800)
+
+    def test_hanging_still_they_follow_a_change_of_scale(self):
+        """Dragged to a screen of another scale on battery: still spread over the window."""
+        self.battery = True
+        run(250)
+        self.window.devicePixelRatioF = lambda: 1.5
+        self.window.grab()
+        across = [x / 1.5 for x, _, _, _ in self.places()]
+        down = [y / 1.5 for _, y, _, _ in self.places()]
+        self.assertEqual(self.petals._ratio, 1.5)
+        self.assertGreater(max(down), 400)
+        self.assertGreater(max(across), 300)
 
     def test_settings_keeps_the_photo_and_the_home_page_has_none(self):
         self.assertFalse(getattr(self.window, '_suite_backdrop', None))

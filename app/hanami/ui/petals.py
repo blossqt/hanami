@@ -52,6 +52,7 @@ class Petals(QObject):
         self._window = window
         self._petals = [_Petal(i) for i in range(COUNT)]
         self._depth = 0                 # the way down, in their pixels, as last placed (0: not yet)
+        self._ratio = 0.0               # the screen's scale they were placed at
         self._age = 0.0                 # s they have been falling, the still times left out
         self._last = 0.0
         self._art: dict = {}
@@ -112,7 +113,7 @@ class Petals(QObject):
                 petal.down = depth * (i + random.random()) / COUNT
             elif depth != self._depth:              # a window resized: spread over it as they were
                 petal.down *= depth / self._depth
-        self._depth = depth
+        self._depth, self._ratio = depth, ratio
         for petal in self._petals:
             if petal.down >= depth:
                 petal.down %= depth
@@ -159,9 +160,9 @@ class Petals(QObject):
         return self._art
 
     def paint(self, event) -> None:
-        if not self._depth:
-            self.place()
         ratio = self._window.devicePixelRatioF()
+        if ratio != self._ratio:        # not placed yet, or on a screen of another scale since
+            self.place()
         cell = max(1, round(_CELL * ratio))
         region = event.region()
         art = self._sprites(cell, ratio)
