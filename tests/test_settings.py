@@ -2318,6 +2318,29 @@ class CompactCardsTests(unittest.TestCase):
         self.size(1000, 900)
         self.assertEqual(len({self.window.cards[n].about.y() for n in self.names}), 1)
 
+    def test_an_install_moves_nothing_and_keeps_its_gaps(self):
+        """A first install hides the dot and the menu: what the app does stays where it was. Without
+        that line, the install's progress stands clear of the buttons."""
+        from PySide6.QtCore import QPoint
+        from hanami.ui import launcher
+        card = self.window.cards[self.names[0]]
+        going = launcher.CardState(latest='1.2.3', busy='download', done=1, total=4)
+        self.size(1000, 900)
+        card.show_state(launcher.CardState(latest='1.2.3'))
+        self.size(1000, 900)
+        before = card.about.y()
+        card.show_state(going)
+        self.size(1000, 900)
+        self.assertEqual(card.about.y(), before)
+
+        # room for the progress and no more
+        card.set_tier(launcher.BRIEF)
+        card.resize(card.width(), card.height_for(launcher.BRIEF, card.width()))
+        card.layout().activate()
+        card.status.layout().activate()
+        foot = card.status.mapTo(card, QPoint(0, card.progress.geometry().bottom() + 1)).y()
+        self.assertGreaterEqual(card.cancel.mapTo(card, QPoint(0, 0)).y() - foot, 15)
+
     def test_the_check_sees_a_name_off_its_cards_icon(self):
         from hanami.ui import suitesettings
         self.size(1000, 900)

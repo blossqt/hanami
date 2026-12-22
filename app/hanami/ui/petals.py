@@ -238,8 +238,9 @@ class Petals(QObject):
         for i, petal in enumerate(self._petals):
             if not self._depth:                     # at the start, all the way down already
                 petal.down = depth * (i * 7 % COUNT + random.random()) / COUNT
-            elif depth != self._depth:              # a window resized: spread over it as they were
-                petal.down *= depth / self._depth
+            elif depth != self._depth and petal.down > _ROOM:
+                # a window resized: spread over it as they were, those still over it left there
+                petal.down = _ROOM + (petal.down - _ROOM) * (depth - _ROOM) / (self._depth - _ROOM)
         self._depth, self._ratio = depth, ratio
         for petal in self._petals:
             if petal.down >= depth:                 # out of sight under the window: in again over it

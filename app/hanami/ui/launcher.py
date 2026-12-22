@@ -186,6 +186,8 @@ class AppCard(QFrame):
         self.menu = QMenu(self.more)
         self.more.setMenu(self.menu)
         corner.addWidget(self.more, 0, Qt.AlignTop)
+        self.held = QSpacerItem(0, _ICON, QSizePolicy.Fixed, QSizePolicy.Fixed)
+        corner.addItem(self.held)       # as tall with no dot or ⋯, as while an app is installed
         heading.addLayout(corner)
         text.addLayout(heading)
         self._level_heading(_ICON)
@@ -245,12 +247,21 @@ class AppCard(QFrame):
         self.ensurePolished()
         return self.width() - self.contentsRect().width()
 
-    def _status_height(self, width: int, gap: int) -> int:
+    def _status_height(self, width: int, tier: int) -> int:
         if not self.status.isVisibleTo(self):
             return 0
         layout = self.status.layout()
         total = layout.totalHeightForWidth(width) if layout.hasHeightForWidth() else layout.totalSizeHint().height()
-        return total - layout.contentsMargins().top() + gap
+        margins = layout.contentsMargins()
+        over, _, under = self._gaps_status(tier)
+        return total - margins.top() - margins.bottom() + over + under
+
+    @staticmethod
+    def _gaps_status(tier: int) -> tuple[int, int, int]:
+        """The status's margins, over it, at its right and under it.
+        Right under the name, the name's own room does over it (see _gap_actions), so it brings the
+        room over the buttons."""
+        return (16, 0, 0) if tier == FULL else (0, 0, 16) if tier == BRIEF else (8, 0, 0)
 
     def _buttons_width(self, icons_only: bool) -> int:
         if not self._words:
@@ -282,10 +293,10 @@ class AppCard(QFrame):
         """How tall this card is, showing that much, at that width."""
         if tier >= LINE:
             inner = width - self._border() - 2 * _SLIM_PAD - self._slim_button_h() - 12
-            return self.slim_height() + self._status_height(inner, 8)
+            return self.slim_height() + self._status_height(inner, tier)
         inner = width - self._border() - 2 * _ROOMY_PAD - _ICON - 16
         height = _ICON + self._gap_actions(tier) + self._slim_button_h()
-        height += self._status_height(inner, 16)
+        height += self._status_height(inner, tier)
         if tier == FULL:
             if self._about_h[0] != inner:
                 self._about_h = (inner, self.about.heightForWidth(inner))
@@ -313,7 +324,6 @@ class AppCard(QFrame):
                 self.column.addLayout(self.actions)
             self.push.changeSize(0, 0, QSizePolicy.Fixed if slim else QSizePolicy.Expanding, QSizePolicy.Minimum)
             self.row.setSpacing(12 if slim else 16)
-            self.status.layout().setContentsMargins(0, 8 if slim else 16, 0, 0)
             size = button_h if slim else _ICON
             pad = _SLIM_PAD if slim else _ROOMY_PAD
             self.row.setContentsMargins(pad, pad, pad, pad)
@@ -326,6 +336,7 @@ class AppCard(QFrame):
             self._exe = None                # drawn afresh at its new size
         self.about.setVisible(tier == FULL)
         self.version.setVisible(tier < WORDS)
+        self.status.layout().setContentsMargins(0, *self._gaps_status(tier))
         self.gap_actions.changeSize(0, self._gap_actions(tier), QSizePolicy.Minimum, QSizePolicy.Fixed)
         if icons != was_icons:
             for button in (self.open, self.update_button, self.quit, self.cancel):
@@ -353,6 +364,7 @@ class AppCard(QFrame):
         drop = (row - round(self._cap)) // 2
         self.name.setContentsMargins(0, drop - self._caps_below_top(), 0, 0)
         self.version.setContentsMargins(0, drop + self._version_drop, 0, 0)
+        self.held.changeSize(0, row, QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.dot.setFixedHeight(row)
         self.more.setFixedSize(28, row)     # as narrow as its dots, so the running dot sits by them
 

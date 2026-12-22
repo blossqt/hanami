@@ -116,15 +116,18 @@ class PetalsTest(unittest.TestCase):
 
     def test_a_step_repaints_little(self):
         """Only where petals were and are, not the window: that is what keeps them cheap."""
-        run(300)
-        asked = []
-        self.window.update = lambda rect: asked.append(rect)
-        self.petals._tick()
-        run(150)
-        del self.window.update
-        self.assertTrue(asked)
-        area = sum(r.width() * r.height() for r in asked)
-        self.assertLess(area, 0.05 * self.window.width() * self.window.height() * 2)
+        self.petals._timer.stop()
+        self.petals.place()
+        most = 0
+        for _ in range(100):
+            asked = []
+            self.window.update = lambda rect: asked.append(rect)
+            self.petals.step(0.05)
+            self.petals.place(repaint=True)
+            del self.window.update
+            most = max(most, sum(r.width() * r.height() for r in asked))
+        self.assertGreater(most, 0)
+        self.assertLess(most, 0.05 * self.window.width() * self.window.height())
 
     def test_none_appears_or_vanishes_in_sight(self):
         """However long they fall, each moves on by a little, or is out of sight when it is moved
