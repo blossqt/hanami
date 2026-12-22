@@ -15,7 +15,7 @@ os.environ.update(QT_QPA_PLATFORM='offscreen', HANAMI_SETTINGS=str(WORK / 'hanam
                   HANAMI_FEEL_LOG=str(WORK / 'feel.log'), SUITE_MOTION='1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
+from PySide6.QtCore import QEventLoop, QRect, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 qt = QApplication.instance() or QApplication([])
@@ -116,15 +116,62 @@ class PetalsTest(unittest.TestCase):
 
     def test_a_step_repaints_little(self):
         """Only where petals were and are, not the window: that is what keeps them cheap."""
-        run(300)
-        asked = []
-        self.window.update = lambda rect: asked.append(rect)
-        self.petals._tick()
-        run(150)
-        del self.window.update
-        self.assertTrue(asked)
-        area = sum(r.width() * r.height() for r in asked)
-        self.assertLess(area, 0.05 * self.window.width() * self.window.height() * 2)
+        self.petals._timer.stop()
+        self.petals.place()
+        most = 0
+        for _ in range(100):
+            asked = []
+            self.window.update = lambda rect: asked.append(rect)
+            self.petals.step(0.05)
+            self.petals.place(repaint=True)
+            del self.window.update
+            most = max(most, sum(r.width() * r.height() for r in asked))
+        self.assertGreater(most, 0)
+        self.assertLess(most, 0.05 * self.window.width() * self.window.height())
+
+    def test_none_appears_or_vanishes_in_sight(self):
+        """However long they fall, each moves on by a little, or is out of sight when it is moved
+        (the user: "it should loop seamlessly")."""
+        self.petals._timer.stop()
+        window, side = self.window.rect(), petals._BOX + 4
+        self.petals.place()
+        ratio = self.petals._ratio
+        came_back = 0
+        for _ in range(4000):                                   # 200 s of it
+            before = self.places()
+            self.petals.step(0.05)
+            self.petals.place()
+            for old, new in zip(before, self.places()):
+                if abs(new[0] - old[0]) > 9 * ratio or abs(new[1] - old[1]) > 4 * ratio:
+                    came_back += 1
+                    for x, y, _, opacity in (old, new):
+                        box = QRect(int(x / ratio), int(y / ratio), side, side)
+                        self.assertFalse(opacity and window.intersects(box), (old, new))
+                elif window.intersects(QRect(int(new[0] / ratio), int(new[1] / ratio), side, side)):
+                    self.assertLess(abs(new[3] - old[3]), 0.13, 'no blink')
+        self.assertGreater(came_back, petals.COUNT)
+
+    def test_petals_come_in_every_shape_and_way_of_turning(self):
+        self.assertEqual({p.shape for p in self.petals._petals}, set(petals._SHAPES))
+        self.assertEqual({p.way for p in self.petals._petals}, {'tumble', 'spin', 'glide', 'flutter'})
+        self.petals._timer.stop()
+        seen = {i: set() for i in range(petals.COUNT)}
+        for _ in range(400):
+            self.petals.step(0.05)
+            self.petals.place()
+            for i, place in enumerate(self.places()):
+                seen[i].add(place[2])
+        self.assertGreater(min(len(drawings) for drawings in seen.values()), 4)
+
+    def test_a_drawing_keeps_within_its_box(self):
+        for ratio in (1.0, 1.25, 1.5, 2.0):
+            for shape in petals._SHAPES:
+                for lean in range(petals._LEANS):
+                    art = petals._drawn(shape, 0, lean, 'petal', petals._DARK, ratio).toImage()
+                    last = art.width() - 1
+                    for i in range(art.width()):
+                        for x, y in ((i, 0), (i, last), (0, i), (last, i)):
+                            self.assertEqual(art.pixelColor(x, y).alpha(), 0, (ratio, shape, lean, 'cut off'))
 
     def test_they_stay_spread_when_the_window_grows(self):
         self.window.resize(1200, 1100)

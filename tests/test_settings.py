@@ -2281,10 +2281,10 @@ class CompactCardsTests(unittest.TestCase):
         self.assertEqual(card.name.toolTip(), '1.2.3')
 
     def test_names_sit_level_with_their_icons(self):
-        """On one line the name's capitals are centred on the icon, in words and as icons; roomy,
-        their top meets the icon's (the user: "make sure the app names are centered against their icon")."""
+        """The name's capitals are centred on the icon however much the cards show (the user: "make sure
+        the app names are centered against their icon"; "the titles aren't centered with the logo")."""
         from PySide6.QtCore import QPoint
-        from hanami.ui import launcher
+        from hanami.ui import launcher, suitesettings
         window = self.window
 
         def caps(card):
@@ -2297,21 +2297,56 @@ class CompactCardsTests(unittest.TestCase):
 
         width = 2 * max(window.cards[n].least_width(launcher.WORDS) for n in self.names) + launcher._SLIM_GAP \
             + 2 * launcher._SLIM_MARGIN
-        for size in ((width + 2, window.minimumHeight()), (window.minimumWidth(), window.minimumHeight())):
+        low = window.minimumHeight()
+        tiers = set()
+        for size in ((1000, 900), (720, 560), (width + 2, low), (window.minimumWidth(), low), (1000, 900)):
             self.size(*size)
-            self.assertGreaterEqual(window._tier, launcher.LINE, size)
+            tiers.add(window._tier)
             for name in self.names:
                 card = window.cards[name]
                 (ct, cb), (it, ib) = caps(card), icon(card)
                 self.assertLessEqual(abs((ct + cb) / 2 - (it + ib) / 2), 1, (size, name))
+                # with room over its letters, not cut within its box (Dropshift's D at 125%)
+                self.assertGreaterEqual(card.name.contentsMargins().top(), 0, (size, name))
+                self.assertGreaterEqual(card.name.y(), 0, (size, name))
+            self.assertEqual(suitesettings.misaligned(window), [], size)
+        self.assertIn(launcher.FULL, tiers)
+        self.assertGreaterEqual(max(tiers), launcher.LINE)
+
+    def test_gaps_on_the_cards_are_the_same(self):
+        """What an app does starts as far under its name on every card, whatever letters the name has."""
         self.size(1000, 900)
-        self.assertEqual(window._tier, launcher.FULL)
-        for name in self.names:
-            card = window.cards[name]
-            self.assertLessEqual(abs(caps(card)[0] - icon(card)[0]), 1, name)
-            # raised with room over its letters, not cut within its box (Dropshift's D at 125%)
-            self.assertGreaterEqual(card.name.contentsMargins().top(), 0, name)
-            self.assertGreaterEqual(card.name.y(), 0, name)
+        self.assertEqual(len({self.window.cards[n].about.y() for n in self.names}), 1)
+
+    def test_an_install_moves_nothing_and_keeps_its_gaps(self):
+        """A first install hides the dot and the menu: what the app does stays where it was. Without
+        that line, the install's progress stands clear of the buttons."""
+        from PySide6.QtCore import QPoint
+        from hanami.ui import launcher
+        card = self.window.cards[self.names[0]]
+        going = launcher.CardState(latest='1.2.3', busy='download', done=1, total=4)
+        self.size(1000, 900)
+        card.show_state(launcher.CardState(latest='1.2.3'))
+        self.size(1000, 900)
+        before = card.about.y()
+        card.show_state(going)
+        self.size(1000, 900)
+        self.assertEqual(card.about.y(), before)
+
+        # room for the progress and no more
+        card.set_tier(launcher.BRIEF)
+        card.resize(card.width(), card.height_for(launcher.BRIEF, card.width()))
+        card.layout().activate()
+        card.status.layout().activate()
+        foot = card.status.mapTo(card, QPoint(0, card.progress.geometry().bottom() + 1)).y()
+        self.assertGreaterEqual(card.cancel.mapTo(card, QPoint(0, 0)).y() - foot, 15)
+
+    def test_the_check_sees_a_name_off_its_cards_icon(self):
+        from hanami.ui import suitesettings
+        self.size(1000, 900)
+        self.window.cards[self.names[0]]._level_heading(12)     # level with the top of the icon
+        self.window.cards[self.names[0]].layout().activate()
+        self.assertTrue(suitesettings.misaligned(self.window))
 
     def test_a_button_shown_as_an_icon_still_says_what_it_does(self):
         from hanami.ui import launcher
