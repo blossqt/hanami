@@ -18,8 +18,8 @@ import math
 import random
 import time
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap, QTransform
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, QTimer
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap, QRegion, QTransform
 
 from .. import win32
 from . import theme
@@ -108,7 +108,8 @@ def _drawn(shape: str, turn: int, lean: int, ink: str, inks: dict, ratio: float)
     spots = {(x, y): back.map(QPointF(x + 0.5, y + 0.5)) for y in range(side) for x in range(side)}
     inside = {spot for spot, at in spots.items() if outline.contains(at)}
     # the notch closed over on a slant would be a hole in it, like an eye
-    inside |= {(x, y) for x, y in spots if {(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)} <= inside}
+    inside |= {(x + 1, y) for x, y in inside if (x + 2, y) in inside
+               and (x + 1, y - 1) in inside and (x + 1, y + 1) in inside}
     art = QImage(side, side, QImage.Format_ARGB32_Premultiplied)
     art.fill(Qt.transparent)
     for x, y in inside:
@@ -146,6 +147,7 @@ class _Petal:
         self.across = random.random()               # where it is, as a share of the width and its room
         self.down = 0.0                             # px it has fallen
         self.shown = None                           # (x, y, drawing, opacity) as last placed, in screen pixels
+        self.box = QRect()                          # its visible area in window coordinates
 
     def step(self, passed: float, age: float, span: float) -> None:
         gust = _gust(age, self.across)
@@ -183,6 +185,7 @@ class Petals(QObject):
         self._age = 0.0                 # s they have been falling, the still times left out
         self._last = 0.0
         self._art: dict = {}
+        self._bounds: dict = {}
         self._art_key = None
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -226,22 +229,43 @@ class Petals(QObject):
 
     def step(self, passed: float) -> None:
         self._age += passed
+        span = self._window.width() + 2 * _ROOM
         for petal in self._petals:
-            petal.step(passed, self._age, self._window.width() + 2 * _ROOM)
+            petal.step(passed, self._age, span)
 
     # ---------------------------------------------------------------- where they are
+    def _covered(self) -> list[QRect]:
+        """On a solid background a card hides whatever passes behind its interior."""
+        window = self._window
+        if theme.glass_on() or not getattr(window, 'cards', None) or window.morph.isVisible():
+            return []
+        viewport = window.cards_area.viewport()
+        clip = QRect(viewport.mapTo(window, QPoint()), viewport.size())
+        # Stay inside the rounded corners and the translucent border.
+        return [QRect(card.mapTo(window, QPoint()), card.size()).adjusted(5, 5, -5, -5) & clip
+                for card in window.cards.values() if card.isVisible()]
+
     def place(self, repaint: bool = False) -> None:
         """Each petal's place and drawing in the window as it is now; repaint asks for those that
         changed to be drawn (a window resized is drawn whole anyway)."""
         ratio = self._window.devicePixelRatioF()
-        span, depth = self._window.width() + 2 * _ROOM, self._window.height() + 2 * _ROOM
-        for i, petal in enumerate(self._petals):
-            if not self._depth:                     # at the start, all the way down already
-                petal.down = depth * (i * 7 % COUNT + random.random()) / COUNT
-            elif depth != self._depth and petal.down > _ROOM:
-                # a window resized: spread over it as they were, those still over it left there
-                petal.down = _ROOM + (petal.down - _ROOM) * (depth - _ROOM) / (self._depth - _ROOM)
+        window = self._window.rect()
+        span, depth = window.width() + 2 * _ROOM, window.height() + 2 * _ROOM
+        if depth != self._depth:
+            for i, petal in enumerate(self._petals):
+                if not self._depth:                     # at the start, all the way down already
+                    petal.down = depth * (i * 7 % COUNT + random.random()) / COUNT
+                elif petal.down > _ROOM:
+                    # a window resized: spread over it as they were, those still over it left there
+                    petal.down = _ROOM + (petal.down - _ROOM) * (depth - _ROOM) / (self._depth - _ROOM)
+        if ratio != self._ratio:
+            self._bounds.clear()
+            self._art.clear()
         self._depth, self._ratio = depth, ratio
+        side = _cells(ratio) * _cell(ratio)
+        full = (0, 0, side, side)
+        covered = self._covered() if repaint else ()
+        height = window.height()
         for petal in self._petals:
             if petal.down >= depth:                 # out of sight under the window: in again over it
                 petal.down %= depth
@@ -249,32 +273,38 @@ class Petals(QObject):
             aside, up, turn, lean = petal.pose(self._age)
             x = petal.across * span - _ROOM + aside - _BOX / 2
             y = petal.down - _ROOM - up - _BOX / 2
-            left = (self._window.height() - y - _BOX) / (0.14 * depth)      # fading as it nears the foot
+            left = (height - y - _BOX) / (0.14 * depth)      # fading as it nears the foot
             opacity = math.ceil(min(1.0, max(0.0, left)) * 16) / 16
             # whole pixels of the screen, so the drawing stays as sharp as it was made
             shown = (round(x * ratio), round(y * ratio), (petal.shape, turn, lean, petal.ink), opacity)
-            if shown != petal.shown:
-                if repaint:
-                    new, old = self._box(shown, ratio), self._box(petal.shown or shown, ratio)
-                    for box in (new.united(old),) if new.intersects(old) else (new, old):
+            if repaint and shown == petal.shown:
+                continue
+            old, petal.shown = petal.box, shown
+            px, py, drawing, _ = shown
+            if opacity:
+                # Until this drawing has been seen, allow its whole square. Thereafter
+                # leave the transparent margins alone, rounding out at fractional scales.
+                dx, dy, w, h = self._bounds.get(drawing, full)
+                x0, y0 = math.floor((px + dx) / ratio), math.floor((py + dy) / ratio)
+                x1, y1 = math.ceil((px + dx + w) / ratio), math.ceil((py + dy + h) / ratio)
+                new = QRect(x0, y0, x1 - x0, y1 - y0) & window
+            else:
+                new = QRect()
+            petal.box = new
+            if repaint:
+                for box in (new.united(old),) if new.intersects(old) else (new, old):
+                    if not box.isEmpty() and (not covered or not any(card.contains(box) for card in covered)):
                         self._window.update(box)
-                petal.shown = shown
-
-    @staticmethod
-    def _box(shown, ratio: float) -> QRect:
-        side = _cells(ratio) * _cell(ratio) / ratio
-        return QRectF(shown[0] / ratio, shown[1] / ratio, side, side).toAlignedRect()
 
     # ---------------------------------------------------------------- drawing
-    def _picture(self, drawing: tuple, ratio: float) -> QPixmap:
+    def _picture(self, drawing: tuple, ratio: float, dark: bool) -> QPixmap:
         """The petal so turned, drawn the first time it is."""
-        dark = theme.is_dark()
-        if (ratio, dark) != self._art_key:
-            self._art, self._art_key = {}, (ratio, dark)
         picture = self._art.get(drawing)
         if picture is None:
             shape, turn, lean, ink = drawing
             picture = self._art[drawing] = _drawn(shape, turn, lean, ink, _DARK if dark else _LIGHT, ratio)
+            # The sprite is fully opaque ink on transparent pixels. Only the painter applies the fade.
+            self._bounds[drawing] = QRegion(picture.mask()).boundingRect().getRect()
         return picture
 
     def paint(self, event) -> None:
@@ -282,11 +312,18 @@ class Petals(QObject):
         if ratio != self._ratio:        # not placed yet, or on a screen of another scale since
             self.place()
         region = event.region()
-        painter = QPainter(self._window)
-        painter.setClipRegion(region)
+        painter = None
         for petal in self._petals:
+            if not region.intersects(petal.box):
+                continue
+            if painter is None:
+                dark = theme.is_dark()
+                if (ratio, dark) != self._art_key:
+                    self._art, self._art_key = {}, (ratio, dark)
+                painter = QPainter(self._window)
+                painter.setClipRegion(region)
             x, y, drawing, opacity = petal.shown
-            if opacity and region.intersects(self._box(petal.shown, ratio)):
-                painter.setOpacity(opacity)
-                painter.drawPixmap(QPointF(x / ratio, y / ratio), self._picture(drawing, ratio))
-        painter.end()
+            painter.setOpacity(opacity)
+            painter.drawPixmap(QPointF(x / ratio, y / ratio), self._picture(drawing, ratio, dark))
+        if painter is not None:
+            painter.end()

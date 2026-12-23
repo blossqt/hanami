@@ -15,8 +15,8 @@ os.environ.update(QT_QPA_PLATFORM='offscreen', HANAMI_SETTINGS=str(WORK / 'hanam
                   HANAMI_FEEL_LOG=str(WORK / 'feel.log'), SUITE_MOTION='1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
-from PySide6.QtGui import QPixmap  # noqa: E402
+from PySide6.QtCore import QEventLoop, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QPainter, QPixmap, QRegion  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 qt = QApplication.instance() or QApplication([])
@@ -103,7 +103,7 @@ class BlossomTest(unittest.TestCase):
         self.blossom._timer.stop()
         self.window.petals._timer.stop()
         asked = []
-        self.window.update = lambda *rect: asked.append(rect)
+        self.window.update = lambda area: asked.append((QRegion(area).boundingRect(),))
         for _ in range(30):
             self.blossom.step()
         del self.window.update
@@ -167,6 +167,38 @@ class BlossomTest(unittest.TestCase):
             owner.paint = lambda *a, real=real, name=name: (drawn.append(name), real(*a))
         self.window.grab()
         self.assertEqual(drawn, ['blossom', 'petals'])
+
+    def test_the_squares_said_to_change_are_those_that_do(self):
+        drawings = self.blossom.drawings
+        first, count = drawings.clips['loop']
+        for at in range(0, count, 7):
+            found = QRegion()
+            for box in drawings.changes(first + at):
+                found += box
+            self.assertTrue(found)
+            for dark in (True, False):
+                was, now = drawings.image('loop', (at - 1) % count, dark), drawings.image('loop', at, dark)
+                for picture in (was, now):          # with those squares left out, nothing differs
+                    painter = QPainter(picture)
+                    painter.setCompositionMode(QPainter.CompositionMode_Clear)
+                    for box in found:
+                        painter.fillRect(box, Qt.black)
+                    painter.end()
+                self.assertEqual(was, now, (at, dark))
+
+    def test_drawn_in_squares_it_looks_as_drawn_whole(self):
+        for ratio in (1.0, 1.25, 1.5, 2.0):
+            self.window.devicePixelRatioF = lambda: ratio
+            self.blossom._timer.stop()
+            self.blossom._settle()
+            place = self.blossom.rect()
+            for at in range(6):
+                self.blossom.at = at
+                picture = self.blossom._frame(place, ratio).toImage()
+            whole = self.blossom._drawn(place, ratio)
+            whole.setDevicePixelRatio(ratio)
+            self.assertEqual(picture.convertToFormat(whole.format()), whole, ratio)
+            self.assertEqual(bool(self.blossom._squares()), ratio != 1.0)
 
 
 class OtherWindowsTest(unittest.TestCase):
