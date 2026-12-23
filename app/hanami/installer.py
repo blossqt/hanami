@@ -43,7 +43,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Callable
 
-from . import catalog, releases, win32
+from . import catalog, parts, releases, win32
 from .catalog import SuiteApp
 from .releases import Release, ReleaseError
 
@@ -206,15 +206,30 @@ def place(app: SuiteApp, staged: Path, previous: list[str], home: Path | None = 
 
 
 def prepare(app: SuiteApp, release: Release, progress: Progress | None = None, cancel=None,
-            staged: Path | None = None) -> Path:
+            staged: Path | None = None, have: Path | None = None) -> Path:
     """Steps 1-3: download, unpack and check, beside the install (or into staged) - all
-    while the old version may still be running. Returns the staged folder."""
+    while the old version may still be running. Returns the staged folder.
+    have: the folder of the version already here, from which what didn't change is taken."""
     if release.asset is None:
         raise ReleaseError(f'{app.name} {release.version} has no Windows download.')
     (staged.parent if staged else catalog.programs()).mkdir(parents=True, exist_ok=True)
+    staged = staged or _beside(app, '.new')
+    have = have or catalog.install_dir(app)
+    if not app.single_exe and have.is_dir():
+        try:
+            parts.build(release.asset, have, staged, progress, cancel)
+            if progress:
+                progress('check', 0, 0)
+            check(app, staged, release.version)
+            if cancel is not None and cancel.is_set():
+                raise ReleaseError('Cancelled.')
+            return staged
+        except Exception:  # noqa: BLE001 - whatever went wrong, the whole release is fetched instead
+            shutil.rmtree(staged, ignore_errors=True)
+            if cancel is not None and cancel.is_set():
+                raise ReleaseError('Cancelled.') from None
     archive = releases.download(release.asset, WORK, (lambda d, t: progress('download', d, t)) if progress else None,
                                 cancel)
-    staged = staged or _beside(app, '.new')
     try:
         stage(app, archive, progress, staged)
         if progress:
@@ -309,7 +324,7 @@ def prepare_self(release: Release, home: Path, progress: Progress | None = None,
                  app: SuiteApp = catalog.HANAMI) -> Path:
     """Steps 1-3 for Hanami itself: its newest release downloaded, unpacked beside its folder as
     <folder>.new, and checked - while this one runs on. Returns that folder."""
-    return prepare(app, release, progress, cancel, staged=beside(home, '.new'))
+    return prepare(app, release, progress, cancel, staged=beside(home, '.new'), have=home)
 
 
 def _remove(path: Path) -> None:

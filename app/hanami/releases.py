@@ -90,6 +90,7 @@ class Asset:
     size: int
     sha256: str
     url: str
+    listing: 'Asset | None' = None      # the list of the files in it (parts.py); None if it has none
 
 
 @dataclass(frozen=True)
@@ -137,9 +138,20 @@ def verify_and_parse(app: SuiteApp, manifest: bytes, signature, key: str | None 
             size = -1
         if not _FILE.match(name) or not _HEX32.match(sha) or size <= 0:
             raise ReleaseError(f'{app.name}’s release is missing its file, size or hash.')
-        asset = Asset(name, size, sha, f'{site(app)}/releases/download/v{version}/{name}')
+        folder = f'{site(app)}/releases/download/v{version}'
+        asset = Asset(name, size, sha, f'{folder}/{name}', _listing(entry.get('files'), folder))
     return Release(app=app.name, version=version, published_at=str(body.get('published_at') or ''),
                    notes=str(body.get('notes') or '')[:4000], asset=asset)
+
+
+def _listing(entry, folder: str) -> Asset | None:
+    """The list of a release's files. One that is missing or odd only means the whole file is fetched."""
+    if not isinstance(entry, dict):
+        return None
+    name, sha, size = str(entry.get('file') or ''), str(entry.get('sha256') or '').lower(), entry.get('size')
+    if not _FILE.match(name) or not _HEX32.match(sha) or type(size) is not int or not 0 < size <= MOST:
+        return None
+    return Asset(name, size, sha, f'{folder}/{name}')
 
 
 # ------------------------------------------------------------------- fetching
@@ -197,6 +209,35 @@ class Connections:
 
     def ask(self, url: str) -> tuple[int, str, bytes]:
         """One request: its status, where it leads (a redirect's address, or ''), and its body."""
+        connection, response = self._send(url, {})
+        body = response.read(MOST)
+        if not response.isclosed():                 # more than is wanted: not left half read
+            connection.close()
+        return response.status, self._leads(url, response), body
+
+    @staticmethod
+    def _leads(url: str, response) -> str:
+        where = response.getheader('Location') if response.status in REDIRECTS else ''
+        return urllib.parse.urljoin(url, where) if where else ''
+
+    def stream(self, url: str, start: int, end: int) -> tuple:
+        """Part of a file, from start up to end, wherever its address leads: that address (to ask
+        for the next part at), and its bytes as they arrive - to be read to the end."""
+        for _ in range(6):
+            connection, response = self._send(url, {'Range': f'bytes={start}-{end - 1}'})
+            where = self._leads(url, response)
+            if not where:
+                break
+            response.read(MOST)
+            url = where
+        said = response.getheader('Content-Range') or ''
+        if response.status != 206 or not said.startswith(f'bytes {start}-{end - 1}/'):
+            connection.close()
+            raise ReleaseError('GitHub did not send the part of the release asked for.')
+        return url, iter(lambda: response.read(1 << 16), b'')
+
+    def _send(self, url: str, headers: dict) -> tuple:
+        """Ask, and wait for the answer to begin: the connection it is on, and the answer."""
         parts = urllib.parse.urlsplit(url)
         if parts.scheme != 'https' and not (_test_site() and url.startswith(_test_site() + '/')):
             raise ValueError('not a secure address')
@@ -207,13 +248,8 @@ class Connections:
             connection = kept or self._connect(*key)
             self._open[key] = connection
             try:
-                connection.request('GET', path, headers={'User-Agent': f'Hanami/{__version__}'})
-                response = connection.getresponse()
-                body = response.read(MOST)
-                if not response.isclosed():         # more than is wanted: not left half read
-                    connection.close()
-                where = response.getheader('Location') if response.status in REDIRECTS else ''
-                return response.status, urllib.parse.urljoin(url, where) if where else '', body
+                connection.request('GET', path, headers={'User-Agent': f'Hanami/{__version__}', **headers})
+                return connection, connection.getresponse()
             except (OSError, http.client.HTTPException) as error:
                 connection.close()
                 self._open.pop(key, None)

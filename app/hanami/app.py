@@ -1977,7 +1977,8 @@ class Controller(QObject):
                 job.release = release
                 if known is None:
                     self.latest[job.name] = release
-                self._bridge.prepared.emit(job.name, installer.prepare(app, release, progress, job.cancel))
+                self._bridge.prepared.emit(job.name, installer.prepare(app, release, progress, job.cancel,
+                                                                              have=job.home))
             except releases.ReleaseError as error:
                 self._bridge.finished.emit(job.name, str(error))
             except Exception as error:  # noqa: BLE001 - shown on the card, never an error box
