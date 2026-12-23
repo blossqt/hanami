@@ -186,7 +186,26 @@ class BlossomTest(unittest.TestCase):
                     painter.end()
                 self.assertEqual(was, now, (at, dark))
 
-    def test_drawn_in_squares_it_looks_as_drawn_whole(self):
+    def test_card_coverage_is_applied_after_reusing_frame_damage(self):
+        blossom = self.blossom
+        blossom._timer.stop()
+        asked = []
+        self.window.update = asked.append
+        self.addCleanup(delattr, self.window, 'update')
+        blossom.covered = None
+        blossom._show(True)
+        self.assertFalse(asked[0].isEmpty())
+        blossom.covered = lambda: [asked[0].boundingRect()]
+        blossom._show(True)
+        self.assertTrue(asked[1].isEmpty())
+        blossom.covered = None
+        blossom._show(True)
+        self.assertEqual(asked[0], asked[2])
+        self.assertTrue(blossom._regions)
+        blossom._settle()
+        self.assertFalse(blossom._regions)
+
+    def test_partial_updates_match_the_whole_frame_at_each_scale(self):
         for ratio in (1.0, 1.25, 1.5, 2.0):
             self.window.devicePixelRatioF = lambda: ratio
             self.blossom._timer.stop()
