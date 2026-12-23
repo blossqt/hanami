@@ -14,10 +14,12 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'app'))
@@ -56,13 +58,23 @@ class Ranges(http.server.BaseHTTPRequestHandler):
             data = data[:cuts.pop(0)]
             self.close_connection = True
         SENT.append(len(data))
-        self.wfile.write(data)
+        if not rate:
+            return self.wfile.write(data)
+        # A weak line: an answer takes a while, and each connection is slow - the first ones to
+        # carry the file nearly stuck, though never silent.
+        if not hasattr(self, 'mine'):
+            ways.append(self)
+            self.mine = 1500 if len(ways) in stuck else rate
+        time.sleep(0.14)
+        for at in range(0, len(data), step := max(1, self.mine // 20)):
+            self.wfile.write(data[at:at + step])
+            time.sleep(0.05)
 
     def log_message(self, *args):
         pass
 
 
-whole, cuts = False, []
+whole, cuts, rate, ways, stuck = False, [], 0, [], ()
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Ranges)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 SITE = f'http://127.0.0.1:{server.server_address[1]}'
@@ -84,8 +96,9 @@ NEW = {'App.exe': noise(310_000, 4), 'lib/qt.dll': OLD['lib/qt.dll'], 'lib/words
 
 class PartsTest(unittest.TestCase):
     def setUp(self):
-        global whole
-        whole = False
+        global whole, rate
+        whole, rate = False, 0
+        ways.clear()
         SENT.clear()
         cuts.clear()
         self.have, self.staged = WORK / 'have', WORK / 'staged'
@@ -215,6 +228,28 @@ class PartsTest(unittest.TestCase):
         cancel.set()
         with self.assertRaisesRegex(releases.ReleaseError, 'Cancelled'):
             line.wait(line.join(False, 1), cancel, lambda: told.append(1))
+
+    def test_a_crawling_connection_is_replaced(self):
+        """2026-12-23, on a ship: 0.1 Mbps, never silent for a minute, beside a browser's 26."""
+        global rate, stuck
+        rate, stuck = 400_000, (1, 3)
+        with mock.patch.multiple(releases, WATCH=0.5, CRAWL=20_000):
+            began = time.monotonic()
+            got = releases.download(self.asset, WORK / 'downloads-weak')
+        self.assertEqual(got.read_bytes(), self.zip.read_bytes())
+        self.assertLess(time.monotonic() - began, 12)           # (at 1.5 KB/s: over half an hour)
+        self.assertGreater(len(ways), 4)
+
+    def test_a_line_that_is_only_slow_gets_there(self):
+        """No connection is any better: each is given longer, and nothing is fetched for nothing."""
+        global rate, stuck
+        rate, stuck = 15_000, ()
+        small = releases.Asset('App-2.0.0-win64.zip', 60_000, hashlib.sha256(self.zip.read_bytes()[:60_000]).hexdigest(),
+                               f'{SITE}/small')
+        (WORK / 'small').write_bytes(self.zip.read_bytes()[:60_000])
+        with mock.patch.multiple(releases, WATCH=0.4, CRAWL=20_000):
+            releases.download(small, WORK / 'downloads-slow')
+        self.assertLess(len(ways), 6)
 
     def test_cancelling_stops_it(self):
         cancel = threading.Event()

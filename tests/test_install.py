@@ -252,12 +252,14 @@ class InstallTest(unittest.TestCase):
         left = folder(programs / 'Keytap.new', {'Keytap.exe': b'MZ'})
         only_copy = folder(programs / 'Keytap.old', {'Keytap.exe': b'MZ'})
         mine = folder(programs / 'Hanami.new', {'Hanami.exe': b'MZ'})
-        work = folder(WORK / 'work', {'Keytap.zip.part': b'PK'})
+        work = folder(WORK / 'work', {'Keytap.zip': b'PK', 'Old.zip.part': b'PK', 'Cut off.zip.part': b'PK'})
+        long_ago = time.time() - installer.KEPT_FOR - 60
+        os.utime(work / 'Old.zip.part', (long_ago, long_ago))
         with mock.patch.object(installer, 'WORK', work), \
                 mock.patch.object(installer.win32, 'running_programs', lambda: set()):
             installer.clear_stale()
         self.assertFalse(left.exists())
-        self.assertEqual(list(work.iterdir()), [])
+        self.assertEqual([file.name for file in work.iterdir()], ['Cut off.zip.part'], 'to be gone on from')
         self.assertTrue(only_copy.exists() and mine.exists())
 
     def test_a_new_folder_a_program_runs_from_is_left(self):

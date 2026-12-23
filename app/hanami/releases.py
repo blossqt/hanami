@@ -25,9 +25,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import http.client
+import itertools
 import json
 import os
 import re
+import socket
 import ssl
 import threading
 import time
@@ -181,8 +183,9 @@ class Connections:
     what a small file costs on a slow connection, and a release's two files take five requests.
     For one thread at a time."""
 
-    def __init__(self, timeout: float) -> None:
+    def __init__(self, timeout: float, path: int = 0) -> None:
         self.timeout = timeout
+        self.path = path                # which of a server's addresses to try first
         self._open: dict[tuple, http.client.HTTPConnection] = {}
         self._context = None
 
@@ -197,6 +200,28 @@ class Connections:
             connection.close()
         self._open.clear()
 
+    def _reach(self, address, timeout, source=None) -> socket.socket:
+        """socket.create_connection, but starting from another of the server's addresses each time
+        path is raised: a crawling connection's successor should not take the same way."""
+        found = socket.getaddrinfo(*address, 0, socket.SOCK_STREAM)
+        # IPv6 and IPv4 in turn, the preferred first: a bad path is often only one of the two
+        preferred = [info for info in found if info[0] == found[0][0]]
+        others = [info for info in found if info[0] != found[0][0]]
+        ways = [info for pair in itertools.zip_longest(preferred, others) for info in pair if info]
+        first = self.path % len(ways)
+        trouble = None
+        for family, how, protocol, _, where in ways[first:] + ways[:first]:
+            sock = socket.socket(family, how, protocol)
+            try:
+                sock.settimeout(min(timeout, 5) if len(ways) > 1 else timeout)
+                sock.connect(where)
+                sock.settimeout(timeout)
+                return sock
+            except OSError as error:
+                trouble = error
+                sock.close()
+        raise trouble or OSError('the server has no address')
+
     def _connect(self, scheme: str, host: str, port: int | None) -> http.client.HTTPConnection:
         if scheme != 'https':
             return http.client.HTTPConnection(host, port, timeout=self.timeout)
@@ -204,7 +229,9 @@ class Connections:
             self._context = ssl.create_default_context()
         proxy = '' if urllib.request.proxy_bypass(host) else urllib.request.getproxies().get('https', '')
         if not proxy:
-            return http.client.HTTPSConnection(host, port, timeout=self.timeout, context=self._context)
+            connection = http.client.HTTPSConnection(host, port, timeout=self.timeout, context=self._context)
+            connection._create_connection = self._reach
+            return connection
         via = urllib.parse.urlsplit(proxy if '://' in proxy else f'http://{proxy}')
         connection = http.client.HTTPSConnection(via.hostname, via.port or 80, timeout=self.timeout,
                                                  context=self._context)
@@ -243,11 +270,11 @@ class Connections:
             connection.close()
             raise ConnectionError(f'GitHub answered {response.status}')         # for now: worth trying again
         if response.status == 200 and start == 0 and response.getheader('Content-Length') == str(end):
-            return url, iter(lambda: response.read(1 << 16), b'')           # all of it, as asked for
+            return url, iter(lambda: response.read1(1 << 16), b'')           # all of it, as asked for
         if response.status != 206 or not said.startswith(f'bytes {start}-{end - 1}/'):
             connection.close()
             raise ReleaseError('GitHub did not send the part of the release asked for.')
-        return url, iter(lambda: response.read(1 << 16), b'')
+        return url, iter(lambda: response.read1(1 << 16), b'')
 
     def _send(self, url: str, headers: dict) -> tuple:
         """Ask, and wait for the answer to begin: the connection it is on, and the answer."""
@@ -403,7 +430,7 @@ class Line:
         """Until it is this one's turn. waiting() is called once if that isn't now."""
         with self._changed:
             told = False
-            while min(self._places) != place:
+            while place in self._places and min(self._places) != place:
                 if cancel is not None and cancel.is_set():
                     raise ReleaseError('Cancelled.')
                 if waiting and not told:
@@ -413,9 +440,19 @@ class Line:
 
 
 LINE = Line()
-STALLED = 30                    # seconds without a byte: the connection is given up, and a new one tried
+STALLED = 15                    # seconds without a byte: the connection is given up, and a new one made
 TRIES, FIRST_TRIES = 60, 3      # tries in a row that bring nothing: once some of it came, and before
 PAUSES = (1, 2, 5, 10, 20, 30)  # seconds between them
+WAYS = 4                        # connections a download is shared between
+AHEAD = 8                       # pieces fetched ahead of the first one still missing
+PIECE, PIECE_LEAST, PIECE_MOST = 512 << 10, 256 << 10, 4 << 20      # bytes asked for at once
+WATCH, WATCH_MOST = 8.0, 120.0  # seconds a connection's speed is judged over
+CRAWL = 32 << 10                # bytes a second: slower than this, a new connection is tried
+LAGGING = 8                     # and so it is when this many times slower than the best so far
+
+
+class _Crawling(ConnectionError):
+    pass
 
 
 def _pause(seconds: float, cancel) -> None:
@@ -425,39 +462,139 @@ def _pause(seconds: float, cancel) -> None:
         cancel.wait(seconds)
 
 
-def pull(connections: Connections, asset: Asset, start: int, end: int, cancel=None, turn=None):
-    """A release file's bytes from start up to end, as they arrive. A connection that stalls or drops
-    is made again, and goes on from where it was. turn: waits until this download may go on."""
-    at, failed, limit = start, 0, FIRST_TRIES if start == 0 else TRIES
-    while at < end:
-        if cancel is not None and cancel.is_set():
+class _Pull:
+    """One stretch of a release file being fetched, over several connections at once.
+
+    One connection can crawl on a line that is fast for others (a ship's, 2026-12-23: 0.1 Mbps beside
+    a browser's 26): with a long delay and lost packets each connection is slow by itself, and one
+    may be stuck on a bad path while never quite silent. So a big stretch is shared between WAYS of
+    them, each to another of the server's addresses, and one that crawls is replaced."""
+
+    def __init__(self, asset: Asset, cancel, turn) -> None:
+        self.asset, self.cancel, self.turn = asset, cancel, turn
+        self.stop = threading.Event()
+        self.address = asset.url        # where GitHub's address led: good for an hour, so asked again if refused
+        self.best = 0.0                 # the most bytes a second any one connection has brought
+        self.came = False
+        self.change = threading.Condition()
+
+    def stopped(self) -> None:
+        if self.stop.is_set() or self.cancel is not None and self.cancel.is_set():
             raise ReleaseError('Cancelled.')
-        if turn:
-            turn()
+
+    def fetch(self, way: Connections, at: int, end: int):
+        """The bytes from at to end, over one connection at a time: made again, and gone on from
+        where it was, if it stalls, drops or crawls."""
+        failed, watch = 0, WATCH
+        while at < end:
+            self.stopped()
+            if self.turn:
+                self.turn()
+            address = self.address
+            try:
+                self.address, chunks = way.stream(address, at, end)
+                since, brought = time.monotonic(), 0
+                for chunk in chunks:
+                    at += len(chunk)
+                    brought += len(chunk)
+                    failed, self.came = 0, True
+                    before = time.monotonic()
+                    yield chunk
+                    self.stopped()
+                    if self.turn:
+                        self.turn()
+                    since += time.monotonic() - before          # (time not spent on the connection)
+                    spent = time.monotonic() - since
+                    if spent >= watch:
+                        rate = brought / spent
+                        if at < end and rate < max(CRAWL, self.best / LAGGING):
+                            # Perhaps no connection does better: each new one is given longer
+                            watch = min(watch * 2, WATCH_MOST)
+                            raise _Crawling('the connection was too slow')
+                        self.best = max(self.best, rate)
+                        since, brought = time.monotonic(), 0
+                if at < end:
+                    raise ConnectionError('the connection ended early')
+            except GeneratorExit:
+                if at < end:                    # not wanted to the end: not left half read
+                    way.close()
+                raise
+            except _Crawling:
+                way.close()
+                way.path += 1
+            except (OSError, http.client.HTTPException, ReleaseError) as error:
+                self.stopped()
+                if isinstance(error, ReleaseError) and address == self.asset.url:
+                    raise
+                way.close()
+                way.path += 1
+                self.address = self.asset.url
+                failed += 1
+                if failed >= (TRIES if self.came else FIRST_TRIES):
+                    raise Offline(f'The download stopped: {getattr(error, "reason", None) or error}. '
+                                  'It goes on from here next time.') from None
+                _pause(PAUSES[min(failed, len(PAUSES)) - 1], self.cancel)
+
+    def shared(self, start: int, end: int):
+        """The bytes from start to end, in order, fetched a piece at a time by WAYS connections."""
+        pieces: dict[int, tuple] = {}           # start -> (end, bytes), waiting for those before them
+        state = {'next': start, 'size': PIECE, 'out': 0, 'error': None}
+
+        def work(number: int) -> None:
+            try:
+                with Connections(STALLED, number) as way:
+                    while True:
+                        with self.change:
+                            while state['out'] >= AHEAD and not self.stop.is_set():
+                                self.change.wait(0.5)
+                            if self.stop.is_set() or state['next'] >= end:
+                                return
+                            at = state['next']
+                            upto = state['next'] = min(end, at + state['size'])
+                            state['out'] += 1
+                        began = time.monotonic()
+                        data = b''.join(self.fetch(way, at, upto))
+                        took = time.monotonic() - began
+                        with self.change:
+                            if took < 0.5:
+                                state['size'] = min(PIECE_MOST, state['size'] * 2)
+                            elif took > 4:
+                                state['size'] = max(PIECE_LEAST, state['size'] // 2)
+                            pieces[at] = (upto, data)
+                            self.change.notify_all()
+            except BaseException as error:  # noqa: BLE001 - raised below, on the thread that asked
+                with self.change:
+                    state['error'] = state['error'] or error
+                    self.change.notify_all()
+
+        for number in range(WAYS):
+            threading.Thread(target=work, args=(number,), name='hanami-download', daemon=True).start()
+        at = start
         try:
-            # always from GitHub's own address: the one it leads to is good for an hour only
-            _, chunks = connections.stream(asset.url, at, end)
-            for chunk in chunks:
-                if cancel is not None and cancel.is_set():
-                    raise ReleaseError('Cancelled.')
-                at += len(chunk)
-                failed, limit = 0, TRIES
-                yield chunk
-                if turn:
-                    turn()
-            if at < end:
-                raise ConnectionError('the connection ended early')
-        except (OSError, http.client.HTTPException) as error:
-            connections.close()
-            failed += 1
-            if failed >= limit:
-                raise Offline(f'The download stopped: {getattr(error, "reason", None) or error}. '
-                              'It goes on from here next time.') from None
-            _pause(PAUSES[min(failed, len(PAUSES)) - 1], cancel)
-        except GeneratorExit:
-            if at < end:                        # not wanted to the end: not left half read
-                connections.close()
-            raise
+            while at < end:
+                with self.change:
+                    while at not in pieces:
+                        self.stopped()
+                        if state['error'] is not None:
+                            raise state['error']
+                        self.change.wait(0.5)
+                    at, data = pieces.pop(at)
+                    state['out'] -= 1
+                    self.change.notify_all()
+                yield data
+        finally:
+            self.stop.set()
+            with self.change:
+                self.change.notify_all()
+
+
+def pull(connections: Connections, asset: Asset, start: int, end: int, cancel=None, turn=None):
+    """A release file's bytes from start up to end, in order, as they arrive.
+    turn: waits until this download may go on."""
+    one = _Pull(asset, cancel, turn)
+    if start > 0:
+        one.came = True                         # (some of it came before: it is worth waiting for the rest)
+    return one.fetch(connections, start, end) if end - start <= 2 * PIECE else one.shared(start, end)
 
 
 def download(asset: Asset, folder: Path, progress=None, cancel=None, first: bool = False, waiting=None) -> Path:
