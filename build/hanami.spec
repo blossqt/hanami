@@ -33,9 +33,9 @@ a = Analysis(
     [os.path.join(app_dir, 'main.py')],
     pathex=[app_dir],
     binaries=qt_plugin_binaries,
-    datas=[(os.path.join(app_dir, 'hanami', 'ui', 'backdrop.jpg'), os.path.join('hanami', 'ui')), (os.path.join(app_dir, 'hanami', 'ui', 'GeistSerif-Regular.ttf'), os.path.join('hanami', 'ui')), (os.path.join(app_dir, 'hanami', 'ui', 'GeistSerif-OFL.txt'), os.path.join('hanami', 'ui')),     # Settings' faint photo
-           (os.path.join(app_dir, 'hanami', 'ui', 'blossom.bloom'), os.path.join('hanami', 'ui')),    # the home window's flower
-           (os.path.join(app_dir, 'hanami', 'ui', 'panel.jpg'), os.path.join('hanami', 'ui'))],       # the edge panel's
+    datas=[(os.path.join(app_dir, 'hanami', 'ui', 'GeistSerif-Regular.ttf'), os.path.join('hanami', 'ui')), (os.path.join(app_dir, 'hanami', 'ui', 'GeistSerif-OFL.txt'), os.path.join('hanami', 'ui')),
+           (os.path.join(app_dir, 'hanami', 'ui', 'blossom.bloom'), os.path.join('hanami', 'ui')),    # the windows' flower
+           (os.path.join(app_dir, 'hanami', 'ui', 'panel.bloom'), os.path.join('hanami', 'ui'))],       # the edge panel's
     hiddenimports=hiddenimports,
     hookspath=[],
     excludes=[

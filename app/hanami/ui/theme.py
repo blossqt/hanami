@@ -9,5 +9,4 @@ from pathlib import Path
 
 from .suitetheme import *  # noqa: F401,F403 - the suite's look, used as theme.<name>
 
-BACKDROP = str(Path(__file__).with_name('backdrop.jpg'))     # Mi Min's blossom, on Unsplash, faint behind the windows
-BLOSSOM = str(Path(__file__).with_name('blossom.bloom'))     # the home window's flower (build/blossoms)
+BLOSSOM = str(Path(__file__).with_name('blossom.bloom'))     # the windows' flower (build/blossoms)

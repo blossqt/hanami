@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
 from .. import __version__, voice
 from ..catalog import SUITE
 from . import icons, suitesettings, theme
+from .suitebloom import Blossom
 from .suitesettings import glyph_font  # noqa: F401 - the icon font, read once in the warm-up (app.py)
 
 SOURCE = 'https://github.com/blossqt/hanami'
@@ -79,10 +80,12 @@ class SettingsWindow(QWidget):
         self._apps = [app for app in SUITE if apps is None or app.name in apps]
         self.setWindowTitle('Hanami settings')
         self.setWindowIcon(icons.app_icon())
-        theme.frost(self, backdrop=theme.BACKDROP)
+        theme.frost(self)
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.95, 0.62))
         theme.closes_on_escape(self)
         frame = suitesettings.SettingsFrame(self, icons.render_app_icon(28))
         self.nav, self.pages = frame.nav, frame.pages
+        self.pages.currentChanged.connect(self.blossom.turned)
         made = [self._general(start_with, starts_with_windows),
                 self._edge_panel(panel_edge, tab, list(pinned or []), panel_pages, brightness_on,
                                  panel_buttons, panel_hidden or [], panel_sensitivity),
@@ -762,11 +765,6 @@ class SettingsWindow(QWidget):
         box.addLayout(row)
         layout.addWidget(frame)
         frame, box = _section('Thanks')
-        self.credit = _label('', suitesettings.SMALL, role='dim', wrap=True)
-        self.credit.setTextFormat(Qt.RichText)
-        self.credit.setOpenExternalLinks(True)
-        self._show_credit()
-        box.addWidget(self.credit)
         box.addWidget(_label('MIT licence · made by blossqt', suitesettings.SMALL, role='dim'))
         layout.addWidget(frame)
         layout.addStretch(1)
@@ -979,12 +977,6 @@ class SettingsWindow(QWidget):
         self.update_line.setVisible(bool(UPDATE_LINES[choice]))
         self.hanami_auto.setEnabled(choice != 'off')        # it finds its own updates the same way
 
-    def _show_credit(self) -> None:
-        link = f'style="color:{theme.ink()}; text-decoration:none"'
-        self.credit.setText(f'Photos by <a href="https://unsplash.com/photos/pkpqoBp11Jc" {link}>Mi Min</a> (this window) '
-                            f'and <a href="https://unsplash.com/photos/j3TrGxN_rCM" {link}>Yan Liu</a> (edge panel) '
-                            f'on Unsplash.')
-
     def show_hanami_update(self, version: str, updating: bool) -> None:
         """The button to update Hanami now: with a newer one (version) to put in - and, once
         asked, what it is doing until Hanami restarts."""
@@ -1003,7 +995,6 @@ class SettingsWindow(QWidget):
                 button.setChecked(theme.mode() == name)
             for line in self.findChildren(QLabel, 'about'):
                 _indent(line)
-            self._show_credit()
             self._show_cable_credit()
             self.nav.update()
         except RuntimeError:                                # the window has gone

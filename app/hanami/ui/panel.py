@@ -1,5 +1,5 @@
 """The edge panel: rest the pointer on the little tab at the screen's edge (or click it), and a pane
-of glass fades in there over a photo of blossom. It has three pages, turned with the scroll wheel
+of glass fades in there over a twig of cherry blossom, moving gently (suitebloom.py). It has three pages, turned with the scroll wheel
 (or the dots along its bottom, showing which is in sight): the suite's apps, what is pinned to it
 in Settings (programs, files, folders, websites), and how busy the PC is (stats.py) - sampled once a
 second only while that page is in sight. Under them, on every page, a sliders button that drops
@@ -37,11 +37,13 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QToolTip, QVBoxLayout, Q
 from .. import win32
 from . import icons, theme
 from .pins import MOST as PINS_MOST
+from .suitebloom import Blossom
 from .suitesettings import draw_mark
 from .sound import MicButton, SoundToggle
 
-PHOTO = str(Path(__file__).with_name('panel.jpg'))     # Yan Liu's blossom, on Unsplash
+BLOSSOM = str(Path(__file__).with_name('panel.bloom'))     # a slim twig of the home window's Somei Yoshino (build/blossoms)
 WIDTH = 140
+STRENGTH = (0.6, 0.5)       # the flower's, in a dark panel and a light one: small marks run all over it
 ICON = 48
 INNER = WIDTH - 2 * 12  # within its margins
 PIN_ICON = 40
@@ -486,6 +488,7 @@ class _Stat(QWidget):
         super().__init__()
         self.name, self.bar = name, bar
         self.value, self.share = '–', 0.0
+        self.setProperty('bloom_words', True)          # the blossom dims under it (suitebloom.py)
         self._figures = theme.Rolling(self, '–')       # its value rolls to each new one, an odometer's digits
         self._glide: QVariantAnimation | None = None
         self.setFixedSize(INNER, 30 if bar else 20)
@@ -544,6 +547,7 @@ class _Level(QWidget):
         self.key, self.name, self.value = key, name, value
         self.held = False
         self.set_at = 0.0               # when it was last moved here
+        self.setProperty('bloom_words', True)
         self._hover = False
         self.setFixedSize(INNER, 32)
         self.setCursor(Qt.PointingHandCursor)
@@ -851,9 +855,7 @@ class EdgePanel(QWidget):
         self.edge: str | None = None
         self.place = 0.5
         self._dragging = False
-        self._photo = QPixmap(PHOTO)
-        self._photo_cropped: QPixmap | None = None
-        self._photo_key = None
+        self.blossom = Blossom(self, BLOSSOM, corner=(1, None), strength=STRENGTH, bed=False, focused=False)
         self._resting_since: float | None = None
         self._left_at: float | None = None
         self._sliding: QVariantAnimation | None = None
@@ -1161,6 +1163,7 @@ class EdgePanel(QWidget):
 
     def _page_turned(self, index: int) -> None:
         self.dots.set_current(index)
+        self.blossom.turned()
         self._watch_stats()
 
     def _watch_stats(self) -> None:
@@ -1550,26 +1553,8 @@ class EdgePanel(QWidget):
             rect = self._shape(self._morph)
             radius = self._radius(rect)
         theme.paint_glass(painter, rect, radius)
-        photo = self._cropped_photo()
-        if photo is not None:
-            path = QPainterPath()
-            path.addRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
-            painter.setClipPath(path)
-            painter.setOpacity(theme.BACKDROP_OPACITY)      # as faint as the main windows' backdrops
-            painter.drawPixmap(0, 0, photo)
+        path = QPainterPath()
+        path.addRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+        painter.setClipPath(path)
+        self.blossom.paint(painter, event.region())
         painter.end()
-
-    def _cropped_photo(self) -> QPixmap | None:
-        """The photo, cropped to fill the panel - made again only when the panel's size changes."""
-        if self._photo.isNull():
-            return None
-        dpr = self.devicePixelRatioF()
-        key = (self.width(), self.height(), dpr)
-        if self._photo_key != key:
-            size = QSize(round(self.width() * dpr), round(self.height() * dpr))
-            scaled = self._photo.scaled(size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-            cropped = scaled.copy((scaled.width() - size.width()) // 2, (scaled.height() - size.height()) // 2,
-                                  size.width(), size.height())
-            cropped.setDevicePixelRatio(dpr)
-            self._photo_cropped, self._photo_key = cropped, key
-        return self._photo_cropped

@@ -208,8 +208,3 @@ pipe and instance names of their own):
 - `tests\test_stats.py` - Hanami Sensors' shared memory, the built service run as the user
   with a made-up reading, and its setup refusing a changed file (none of it needs
   administrator rights or installs anything)
-
-## Photo
-
-The cherry blossom faintly behind Hanami's Settings is a photo by Mi Min on Unsplash
-(https://unsplash.com/photos/pkpqoBp11Jc), used under the Unsplash License.

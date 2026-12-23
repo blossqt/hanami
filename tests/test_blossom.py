@@ -22,6 +22,8 @@ qt = QApplication.instance() or QApplication([])
 
 from hanami.ui import suitebloom, theme  # noqa: E402
 from hanami.ui.launcher import LauncherWindow  # noqa: E402
+from hanami.ui.panel import EdgePanel  # noqa: E402
+from hanami.ui.settings import SettingsWindow  # noqa: E402
 
 
 def run(ms):
@@ -163,6 +165,57 @@ class BlossomTest(unittest.TestCase):
             owner.paint = lambda *a, real=real, name=name: (drawn.append(name), real(*a))
         self.window.grab()
         self.assertEqual(drawn, ['blossom', 'petals'])
+
+
+class OtherWindowsTest(unittest.TestCase):
+    """Settings and the edge panel, which had photos of blossom."""
+
+    def setUp(self):
+        self.battery = False
+        for owner, name, stand_in in ((suitebloom, 'on_battery', lambda: self.battery),
+                                      (suitebloom, 'in_front', lambda window: False),
+                                      (suitebloom.theme, 'motion_on', lambda: True)):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, stand_in)
+
+    def test_settings_has_the_flower_and_dims_it_under_its_words(self):
+        window = SettingsWindow([], False, (True, True, False))
+        self.addCleanup(window.close)
+        window.show()
+        run(100)
+        self.assertEqual(window.blossom._bed.geometry(), window.blossom.rect())
+        self.assertTrue(window.blossom._words)
+        self.assertFalse(window.blossom.moving(), 'another window is in front')
+
+    def test_the_panel_moves_its_own_while_it_is_out_though_it_never_has_the_focus(self):
+        panel = EdgePanel()
+        self.addCleanup(panel.close)
+        panel.isActiveWindow = lambda: False
+        panel.show()
+        run(50)
+        self.assertTrue(panel.blossom.moving())
+        before = panel.blossom.at
+        run(350)
+        self.assertNotEqual(panel.blossom.at, before)
+        self.battery = True
+        run(250)
+        self.assertFalse(panel.blossom.moving())
+        self.battery = False
+        panel.hide()
+        run(50)
+        self.assertFalse(panel.blossom._timer.isActive(), 'nothing runs while it is away')
+
+    def test_the_panels_twig_reaches_its_edge_and_stays_in_its_shape(self):
+        panel = EdgePanel()
+        self.addCleanup(panel.close)
+        for height in (220, 314, 700):
+            panel.resize(panel.width(), height)
+            place = panel.blossom.rect()
+            self.assertGreaterEqual(place.x() + place.width(), panel.width() - 1)
+            self.assertLessEqual(abs(place.x()), 12)
+
+    def test_no_photo_is_left(self):
+        self.assertEqual(list(Path(theme.__file__).parent.glob('*.jpg')), [])
 
 
 if __name__ == '__main__':
