@@ -177,6 +177,31 @@ class PartsTest(unittest.TestCase):
         self.assertEqual(self.made(), NEW)
         self.assertEqual(cuts, [])
 
+    def test_cancel_on_last_parallel_piece_keeps_a_resumable_file(self):
+        folder = WORK / 'last-piece'
+        cancel = threading.Event()
+        with self.assertRaisesRegex(releases.ReleaseError, 'Cancelled'):
+            releases.download(self.asset, folder, lambda done, total: done == total and cancel.set(), cancel)
+        self.assertFalse((folder / self.zip.name).exists())
+        self.assertEqual((folder / (self.zip.name + '.part')).stat().st_size, self.asset.size)
+        SENT.clear()
+        with self.assertRaisesRegex(releases.ReleaseError, 'Cancelled'):
+            releases.download(self.asset, folder, cancel=cancel)
+        self.assertEqual(releases.download(self.asset, folder).read_bytes(), self.zip.read_bytes())
+        with self.assertRaisesRegex(releases.ReleaseError, 'Cancelled'):
+            releases.download(self.asset, folder, cancel=cancel)
+        self.assertEqual(SENT, [])
+
+    def test_cancel_on_last_changed_file(self):
+        cancel = threading.Event()
+
+        def progress(stage, done, total):
+            if stage == 'download' and done == total:
+                cancel.set()
+
+        with self.assertRaisesRegex(releases.ReleaseError, 'Cancelled'):
+            parts.build(self.asset, self.have, self.staged, progress, cancel)
+
     def test_a_whole_download_goes_on_from_where_it_was(self):
         folder = WORK / 'downloads'
         shutil.rmtree(folder, ignore_errors=True)

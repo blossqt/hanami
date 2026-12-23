@@ -609,6 +609,7 @@ class _Pull:
                     state['out'] -= 1
                     self.change.notify_all()
                 yield data
+                self.stopped()  # The caller can cancel while processing the last piece.
         finally:
             self.stop.set()
             with self.change:
@@ -643,7 +644,11 @@ def download(asset: Asset, folder: Path, progress=None, cancel=None, first: bool
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     final = folder / asset.name
+    if cancel is not None and cancel.is_set():
+        raise ReleaseError('Cancelled.')
     if final.exists() and file_digest(final) == (asset.size, asset.sha256):
+        if cancel is not None and cancel.is_set():
+            raise ReleaseError('Cancelled.')
         return final
     part = final.with_name(final.name + '.part')
     place = None
@@ -670,6 +675,9 @@ def download(asset: Asset, folder: Path, progress=None, cancel=None, first: bool
                 done += len(chunk)
                 if progress:
                     progress(done, asset.size)
+        # A complete .part can skip the transfer entirely on resume.
+        if cancel is not None and cancel.is_set():
+            raise ReleaseError('Cancelled.')
         if digest.hexdigest() != asset.sha256:
             _verified.clear()                   # published again since, perhaps: read afresh next time
             part.unlink(missing_ok=True)

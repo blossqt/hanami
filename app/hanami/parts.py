@@ -160,6 +160,7 @@ def build(asset: Asset, have: Path, staged: Path, progress=None, cancel=None, fi
                 done += len(chunk)
                 if progress:
                     progress('download', done, total)
+                stopped()
                 yield chunk
 
         try:
@@ -167,5 +168,6 @@ def build(asset: Asset, have: Path, staged: Path, progress=None, cancel=None, fi
                 # (a run of only empty files is nothing to fetch, and pull fetches nothing)
                 _unpack(counted(pull(connections, asset, run[0].at, run[-1].at + run[-1].packed, cancel, turn)),
                         run, staged)
+            stopped()
         finally:
             LINE.leave(place)
