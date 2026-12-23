@@ -1,10 +1,11 @@
 """The close-ups: one kind of cherry for each app, as the user chose them (2026-12-22). Each takes t (0 to 1, round its loop) and returns an RGBA picture in art pixels."""
 from petalwork import *
-T = {'hanami':12.,'keytap':12.,'grabbit':12.,'dropshift':18.,'keyglow':10.}      # s a loop
-SIZE = {'hanami':(740,580),'keytap':(530,640),'grabbit':(250,290),'dropshift':(250,215),'keyglow':(206,336)}      # even
+T = {'hanami':12.,'keytap':12.,'grabbit':12.,'dropshift':18.,'keyglow':10.,'panel':10.}      # s a loop
+SIZE = {'hanami':(740,580),'keytap':(530,640),'grabbit':(250,290),'dropshift':(250,215),'keyglow':(206,336),'panel':(96,220)}      # even
 # These two lie in the middle of their windows, twice as big: what comes to the middle, where that is in the
 # drawing, how many times as big. The branch or the stalk goes on as far as a window's edge can be from there.
 NEAR = {'hanami':((118,140),(215,396),2.),'keytap':((112,104),(230,215),2.1)}
+MIDDLE = {**{k:v[1] for k,v in NEAR.items()}, 'panel':(48,104)}
 def wave(t, k=1, ph=0.): return sin(tau*(k*t+ph))
 def ease(x): x=np.clip(x,0,1); return x*x*(3-2*x)
 def both(s): return (hexs(s),)*2
@@ -31,6 +32,16 @@ def hanami(t):                      # Somei Yoshino: five nearly white petals, o
         single(sc,R,at,L,0,lift=11,seed=sd,cal=4,roll=sd*9)
     for x,y,L,ph in ((218,146,22,.4),(236,122,17,.55)):
         w=wave(t,1,ph); R=rot(-104+5*w,(x-214)*.8+6*w,0); at=np.array([x+3*w,y,-8]); tube(sc,spur,hang(at,R,L*.5),1.5,1.4,4,mid=(spur[0]+(x-spur[0])*.8,spur[1]+8,-20)); bud(sc,R,at,L,5,4)
+    return sc
+def panel(t):                       # Somei Yoshino again, a slim twig of it: Hanami's edge panel is 140 px wide
+    sc=Scene(*SIZE['panel']); a=wave(t); spur=np.array([60+a,62+.5*wave(t,2,.2),-30])
+    tube(sc,(106,6,-38),spur,4.2,2.6,3,mid=(74,30,-36)); tube(sc,spur,(20+a*1.5,44+a,-36),2.2,1,3,mid=(40,56,-34)); ball(sc,spur,3.2,3,.5)
+    for (x,y,z),L,(nod,turn),sd,ph in (((44,106,0),36,(-10,-16),1,0),((62,160,-12),27,(14,16),2,.17)):
+        w=wave(t,1,ph); R=rot(nod+3*wave(t,1,ph+.2),turn+6*w,4*w+sd*11); at=np.array([x+2.5*w,y+1.2*wave(t,2,ph),z]); e=hang(at,R,L*.3)
+        tube(sc,spur,e,1.2,1.2,4,mid=((spur[0]+e[0])/2+8,(spur[1]+e[1])/2-6,min(spur[2],e[2])-6)); single(sc,R,at,L,0,lift=12,n=18,seed=sd,cal=4,roll=sd*9)
+    for x,y,L,ph in ((82,104,12,.4),(22,62,10,.55)):
+        w=wave(t,1,ph); R=rot(-104+5*w,(x-50)*.5+6*w,0); at=np.array([x+2*w,y,-8]); foot=spur if x>50 else np.array([24+a*1.5,45+a,-35])
+        tube(sc,foot,hang(at,R,L*.5),1.1,1,4,mid=(x,(foot[1]+y)/2-4,-20)); bud(sc,R,at,L,5,4)
     return sc
 def keytap(t):                      # Kikuzakura: a hundred narrow petals
     sc=Near(*SIZE['keytap'],*NEAR['keytap']); a=wave(t); at=np.array([112+a*2,112+1.5*wave(t,2),0]); R=rot(-16+3*wave(t,1,.2),12+4*a,3*a)
@@ -93,6 +104,7 @@ INK={'hanami':[both('9a5a7c c886a4 e2aac0 f0c8d6 f8e0e8 fff3f5'),THREAD,GOLD,WOO
  'grabbit':[both('a04a78 c86c98 e08fb2 efb2ca f8d2df fdeaf0'),THREAD,GOLD,WOOD,RED,both('86234e b03a68 d05e86 e88aa8')],
  'dropshift':[(hexs('8a8c54 b0b070 cfcd90 e4e2b0 f1efcd fbfae6'),hexs('93385f bb5a80 d9829f eba6b8 f5c8d0 fce6e6')),both('a8a46a cfca92 ece8c0'),GOLD,WOOD,OLIVE,both('5a2c22 80432c a8623c c98a5a')],
  'keyglow':[both('7a1450 ac2468 d8408a ef69a8 fb97c4 ffc6de'),both('d0407e ee74a4 ffb4cf'),GOLD,WOOD,RED]}
+INK['panel']=INK['hanami']
 BAYER=np.array([[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]])/16
 def halo(w,h,x,y,r,power,ink,steps=7,top=.62):
     """light round a flower, in dithered steps"""
@@ -102,7 +114,7 @@ def halo(w,h,x,y,r,power,ink,steps=7,top=.62):
 def over(a,b):
     """b over a"""
     o=a.copy(); m=b[...,3]>0; o[m]=b[m]; return o
-DUSK={k:np.array(v) for k,v in {'hanami':(.70,.53,.61),'keytap':(.58,.47,.53),'grabbit':(.68,.55,.61),'dropshift':(.80,.78,.68),'keyglow':(.80,.70,.74)}.items()}
+DUSK={k:np.array(v) for k,v in {'hanami':(.70,.53,.61),'keytap':(.58,.47,.53),'grabbit':(.68,.55,.61),'dropshift':(.80,.78,.68),'keyglow':(.80,.70,.74),'panel':(.70,.53,.61)}.items()}
 def art(app, t, dark=True):
     im=globals()[app](t).draw(INK[app],edge=0 if dark else .36)
     if app=='keyglow':

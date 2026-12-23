@@ -1,6 +1,7 @@
 r"""Draws the apps' cherry blossoms and packs them into the .bloom file each app shows (suitebloom.py):
 
     python build\blossoms\pack.py hanami out\blossom.bloom        (needs numpy, which no app does)
+    python build\blossoms\pack.py panel app\hanami\ui\panel.bloom                 (the edge panel's)
 
 A .bloom file: b'BLM1', the length of a JSON head, the head, then every frame, each zlib-packed: how
 many colours it has, those for a dark window, those for a light one (ARGB), and a byte a pixel. The head
@@ -8,7 +9,7 @@ says where each frame differs from the one before it (moves), and what lies in t
 """
 import json, multiprocessing, struct, sys, zlib
 import numpy as np
-from flowers import NEAR, SIZE, T, art
+from flowers import MIDDLE, SIZE, T, art
 
 FPS = 10
 
@@ -46,8 +47,8 @@ def main():
     head = {'width': int(right - left), 'height': int(foot - top), 'fps': FPS, 'clips': {'loop': [0, n]},
             'margins': [int(left), int(top), int(w - right), int(h - foot)],
             'moves': [moved(frames[i - 1], frames[i], left, top) for i in range(n)], 'sizes': [len(p) for p in packed]}
-    if app in NEAR:
-        x, y = NEAR[app][1]
+    if app in MIDDLE:
+        x, y = MIDDLE[app]
         head['middle'] = [int(x - left), int(y - top)]
     head = json.dumps(head).encode()
     with open(out, 'wb') as file:
