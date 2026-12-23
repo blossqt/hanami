@@ -4,10 +4,11 @@ r"""Draws the apps' cherry blossoms and packs them into the .bloom file each app
 
 A .bloom file: b'BLM1', the length of a JSON head, the head, then every frame, each zlib-packed: how
 many colours it has, those for a dark window, those for a light one (ARGB), and a byte a pixel. The head
-says where each frame differs from the one before it (moves), and what lies in the window's middle.
+says where each frame differs from the one before it (moves; in squares, changes.py), and what lies in the window's middle.
 """
 import json, multiprocessing, struct, sys, zlib
 import numpy as np
+import changes
 from flowers import NEAR, SIZE, T, art
 
 FPS = 10
@@ -52,6 +53,7 @@ def main():
     head = json.dumps(head).encode()
     with open(out, 'wb') as file:
         file.write(b'BLM1' + struct.pack('<I', len(head)) + head + b''.join(packed))
+    changes.add(out)
     print(app, len(packed), 'frames', right - left, 'x', foot - top, 'most colours', max(len(c) for _, c in frames),
           round(sum(map(len, packed)) / 1024), 'KB')
 

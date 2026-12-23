@@ -9,13 +9,15 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 WORK = Path(tempfile.mkdtemp(prefix='hanami-petals-'))
 os.environ.update(QT_QPA_PLATFORM='offscreen', HANAMI_SETTINGS=str(WORK / 'hanami.ini'),
                   HANAMI_FEEL_LOG=str(WORK / 'feel.log'), SUITE_MOTION='1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6.QtCore import QEventLoop, QRect, QTimer  # noqa: E402
+from PySide6.QtCore import QEventLoop, QPoint, QPointF, QRect, QTimer  # noqa: E402
+from PySide6.QtGui import QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 qt = QApplication.instance() or QApplication([])
@@ -113,6 +115,73 @@ class PetalsTest(unittest.TestCase):
         before, self.petals._last = petal.down, time.perf_counter() - 60
         self.petals._tick()
         self.assertLess(petal.down - before, petal.speed * 0.3)
+
+    def _one_petal(self, at):
+        self.petals._timer.stop()
+        petal = self.petals._petals[0]
+        self.petals._petals = [petal]
+        petal.pose = lambda age: (0, 0, 0, 0)
+        petal.across = (at.x() + petals._ROOM) / (self.window.width() + 2 * petals._ROOM)
+        petal.down = at.y() + petals._ROOM
+        self.petals.place()
+        return petal
+
+    def test_an_invisible_petal_repaints_only_as_it_leaves(self):
+        petal = self._one_petal(QPoint(150, 40))
+        before = petal.box
+        with mock.patch.object(self.window, 'update') as update:
+            petal.down = 0
+            self.petals.place(repaint=True)
+            update.assert_called_once_with(before)
+            update.reset_mock()
+            for y in (1, 2, self.window.height() + petals._ROOM, self.window.height() + petals._ROOM + 1):
+                petal.down = y
+                self.petals.place(repaint=True)
+                self.assertTrue(petal.box.isEmpty())
+            update.assert_not_called()
+
+    def test_cached_art_repaints_only_the_ink_at_fractional_scales(self):
+        petal = self._one_petal(QPoint(150, 40))
+        for ratio in (1.0, 1.25, 1.5, 2.0):
+            self.window.devicePixelRatioF = lambda: ratio
+            self.petals.place()
+            self.window.grab()
+            self.petals.place()
+            x, y, drawing, _ = petal.shown
+            picture = self.petals._art[drawing]
+            self.assertLess(petal.box.width(), petals._BOX)
+            for opacity in (1, 1 / 16):          # fully visible, then the last step of the fade
+                images = []
+                for clipped in (False, True):
+                    image = QImage(360, 160, QImage.Format_ARGB32_Premultiplied)
+                    image.setDevicePixelRatio(ratio)
+                    image.fill(0)
+                    painter = QPainter(image)
+                    if clipped:
+                        painter.setClipRect(petal.box)
+                    painter.setOpacity(opacity)
+                    painter.drawPixmap(QPointF(x / ratio, y / ratio), picture)
+                    painter.end()
+                    images.append(image)
+                self.assertTrue(any(images[0].constBits()))
+                self.assertEqual(images[0], images[1], (ratio, opacity))
+
+    def test_only_opaque_cards_can_hide_a_repaint(self):
+        self.window.morph.finish()
+        card = next(c for c in self.window.cards.values() if c.isVisible())
+        petal = self._one_petal(card.mapTo(self.window, card.rect().center()))
+        with mock.patch.object(self.window, 'update') as update, \
+                mock.patch.object(theme, 'glass_on', return_value=False) as glass:
+            petal.down += 2
+            self.petals.place(repaint=True)
+            update.assert_not_called()
+            glass.return_value = True
+            petal.down += 2
+            self.petals.place(repaint=True)
+            update.assert_called_once()
+            glass.return_value = False
+            with mock.patch.object(self.window.morph, 'isVisible', return_value=True):
+                self.assertEqual(self.petals._covered(), [])
 
     def test_a_step_repaints_little(self):
         """Only where petals were and are, not the window: that is what keeps them cheap."""
