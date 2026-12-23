@@ -697,6 +697,7 @@ class _Pages(QWidget):
     those turned on (shown: their indexes, in order). As big as the biggest of them, so the panel
     keeps its size from page to page."""
     changed = Signal(int)               # the page now in sight, by its place among those shown
+    settled = Signal()                  # it has slid in
 
     def __init__(self):
         super().__init__()
@@ -779,6 +780,7 @@ class _Pages(QWidget):
         slide.valueChanged.connect(lambda t: (old.move(round(-way * width * t), 0),
                                               new.move(round(way * width * (1 - t)), 0)))
         slide.finished.connect(self._place)
+        slide.finished.connect(self.settled)
         theme.animate(slide)
 
 
@@ -904,6 +906,7 @@ class EdgePanel(QWidget):
         stats.addStretch(1)
         self.pages.add(stats_page)
         self.pages.changed.connect(self._page_turned)
+        self.pages.settled.connect(self.blossom.turned)     # its words are where they stay
         layout.addWidget(self.pages)
         self.fold = _Fold()                         # the sliders drop down under it
         self.fold.clicked.connect(lambda: self._fold_to(not self.screens_open))

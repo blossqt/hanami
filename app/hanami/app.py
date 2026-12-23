@@ -2553,6 +2553,7 @@ def self_test(argv: list[str]) -> int:
         icons.render_app_icon(32)
         LauncherWindow().grab()                  # painted, never shown
         SettingsWindow([], False, (True, True, False)).grab()
+        EdgePanel().grab()
         ScreenText()
         # Windows' text recognition came along (whether or not this PC has a reader set up).
         from winrt.windows.graphics.imaging import SoftwareBitmap  # noqa: F401
