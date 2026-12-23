@@ -725,6 +725,7 @@ class LauncherWindow(QWidget):
         # In place of the photo Settings has (the user's choice, 2026-12-22): a Somei Yoshino, and its petals falling
         self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.95, 0.62), dims=False, bed=False)
         self.petals = Petals(self)
+        self.blossom.covered = self.petals._covered
         theme.closes_on_escape(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(_ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN)
