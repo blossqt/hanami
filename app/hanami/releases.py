@@ -65,6 +65,10 @@ class Offline(ReleaseError):
     """The connection gave out: nothing is wrong with the release, and trying again may work."""
 
 
+class NoParts(ReleaseError):
+    """Whoever answered sends files whole only (a proxy, perhaps)."""
+
+
 def parse_version(text) -> tuple | None:
     match = _VERSION.match(str(text or '').strip())
     return tuple(int(part) for part in match.groups()) if match else None
@@ -255,9 +259,10 @@ class Connections:
         where = response.getheader('Location') if response.status in REDIRECTS else ''
         return urllib.parse.urljoin(url, where) if where else ''
 
-    def stream(self, url: str, start: int, end: int) -> tuple:
+    def stream(self, url: str, start: int, end: int, whole: bool = False) -> tuple:
         """Part of a file, from start up to end, wherever its address leads: that address (to ask
-        for the next part at), and its bytes as they arrive - to be read to the end."""
+        for the next part at), and its bytes as they arrive - to be read to the end.
+        whole: end is the file's, and if it is only sent whole, what comes before start is passed over."""
         for _ in range(6):
             connection, response = self._send(url, {'Range': f'bytes={start}-{end - 1}'})
             where = self._leads(url, response)
@@ -269,8 +274,17 @@ class Connections:
         if response.status == 429 or response.status >= 500:
             connection.close()
             raise ConnectionError(f'GitHub answered {response.status}')         # for now: worth trying again
-        if response.status == 200 and start == 0 and response.getheader('Content-Length') == str(end):
-            return url, iter(lambda: response.read1(1 << 16), b'')           # all of it, as asked for
+        if response.status == 200 and whole and response.getheader('Content-Length') == str(end):
+            left = start
+            while left:
+                passed = len(response.read1(min(left, 1 << 16)))
+                if not passed:
+                    raise ConnectionError('the connection ended early')
+                left -= passed
+            return url, iter(lambda: response.read1(1 << 16), b'')
+        if response.status == 200:
+            connection.close()
+            raise NoParts('GitHub did not send the part of the release asked for.')
         if response.status != 206 or not said.startswith(f'bytes {start}-{end - 1}/'):
             connection.close()
             raise ReleaseError('GitHub did not send the part of the release asked for.')
@@ -470,8 +484,8 @@ class _Pull:
     may be stuck on a bad path while never quite silent. So a big stretch is shared between WAYS of
     them, each to another of the server's addresses, and one that crawls is replaced."""
 
-    def __init__(self, asset: Asset, cancel, turn) -> None:
-        self.asset, self.cancel, self.turn = asset, cancel, turn
+    def __init__(self, asset: Asset, cancel, turn, whole: bool = False) -> None:
+        self.asset, self.cancel, self.turn, self.whole = asset, cancel, turn, whole
         self.stop = threading.Event()
         self.address = asset.url        # where GitHub's address led: good for an hour, so asked again if refused
         self.best = 0.0                 # the most bytes a second any one connection has brought
@@ -492,7 +506,7 @@ class _Pull:
                 self.turn()
             address = self.address
             try:
-                self.address, chunks = way.stream(address, at, end)
+                self.address, chunks = way.stream(address, at, end, self.whole)
                 since, brought = time.monotonic(), 0
                 for chunk in chunks:
                     at += len(chunk)
@@ -524,7 +538,7 @@ class _Pull:
                 way.path += 1
             except (OSError, http.client.HTTPException, ReleaseError) as error:
                 self.stopped()
-                if isinstance(error, ReleaseError) and address == self.asset.url:
+                if isinstance(error, NoParts) or isinstance(error, ReleaseError) and address == self.asset.url:
                     raise
                 way.close()
                 way.path += 1
@@ -591,10 +605,21 @@ class _Pull:
 def pull(connections: Connections, asset: Asset, start: int, end: int, cancel=None, turn=None):
     """A release file's bytes from start up to end, in order, as they arrive.
     turn: waits until this download may go on."""
-    one = _Pull(asset, cancel, turn)
-    if start > 0:
-        one.came = True                         # (some of it came before: it is worth waiting for the rest)
-    return one.fetch(connections, start, end) if end - start <= 2 * PIECE else one.shared(start, end)
+    at = start
+    if end - start > 2 * PIECE:
+        try:
+            one = _Pull(asset, cancel, turn)
+            one.came = start > 0                # (some of it came before: it is worth waiting for the rest)
+            for data in one.shared(start, end):
+                at += len(data)
+                yield data
+            return
+        except NoParts:
+            if end != asset.size:
+                raise                           # (a part alone was wanted: the installer fetches it all)
+    one = _Pull(asset, cancel, turn, whole=end == asset.size)
+    one.came = at > 0
+    yield from one.fetch(connections, at, end)
 
 
 def download(asset: Asset, folder: Path, progress=None, cancel=None, first: bool = False, waiting=None) -> Path:

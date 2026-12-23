@@ -162,6 +162,12 @@ class PartsTest(unittest.TestCase):
         whole = True
         with self.assertRaisesRegex(releases.ReleaseError, 'part'):
             parts.build(self.asset, self.have, self.staged)
+        # The whole of it is still fetched from one, and gone on with by passing over what is here
+        folder = WORK / 'downloads-whole'
+        self.assertEqual(releases.download(self.asset, folder).read_bytes(), self.zip.read_bytes())
+        (folder / self.zip.name).unlink()
+        (folder / (self.zip.name + '.part')).write_bytes(self.zip.read_bytes()[:1_234_567])
+        self.assertEqual(releases.download(self.asset, folder).read_bytes(), self.zip.read_bytes())
 
     def test_a_connection_that_drops_is_made_again(self):
         cuts.extend([100, 100_000, 50_000])
@@ -174,10 +180,11 @@ class PartsTest(unittest.TestCase):
         shutil.rmtree(folder, ignore_errors=True)
         cancel = threading.Event()
         cuts.extend([700_000, 500_000])                         # dropped twice, then cancelled
-        with self.assertRaisesRegex(releases.ReleaseError, 'Cancelled'):
-            releases.download(self.asset, folder, lambda done, _: done > 2_000_000 and cancel.set(), cancel)
+        with self.assertRaisesRegex(releases.ReleaseError, 'Cancelled'), \
+                mock.patch.object(releases, 'PIECE_MOST', releases.PIECE):
+            releases.download(self.asset, folder, lambda done, _: done > 1_000_000 and cancel.set(), cancel)
         kept = (folder / (self.zip.name + '.part')).stat().st_size
-        self.assertGreater(kept, 2_000_000)
+        self.assertGreater(kept, 1_000_000)
         (folder / 'App-1.0.0-win64.zip.part').write_bytes(b'an older one')
         SENT.clear()
         seen = []
