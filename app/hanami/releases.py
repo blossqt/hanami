@@ -586,6 +586,7 @@ class _Pull:
         at = start
         try:
             while at < end:
+                self.stopped()
                 with self.change:
                     while at not in pieces:
                         self.stopped()

@@ -179,13 +179,15 @@ class PartsTest(unittest.TestCase):
         folder = WORK / 'downloads'
         shutil.rmtree(folder, ignore_errors=True)
         cancel = threading.Event()
-        cuts.extend([700_000, 500_000])                         # dropped twice, then cancelled
+        cuts.extend([300_000, 200_000])                         # dropped twice, then cancelled
         with self.assertRaisesRegex(releases.ReleaseError, 'Cancelled'), \
                 mock.patch.object(releases, 'PIECE_MOST', releases.PIECE):
             releases.download(self.asset, folder, lambda done, _: done > 1_000_000 and cancel.set(), cancel)
         kept = (folder / (self.zip.name + '.part')).stat().st_size
         self.assertGreater(kept, 1_000_000)
         (folder / 'App-1.0.0-win64.zip.part').write_bytes(b'an older one')
+        self.assertEqual(cuts, [])
+        time.sleep(0.5)                                         # (what was under way for it is over)
         SENT.clear()
         seen = []
         got = releases.download(self.asset, folder, lambda *said: seen.append(said))
