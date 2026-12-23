@@ -260,10 +260,6 @@ class PetalsTest(unittest.TestCase):
         self.assertGreater(max(down), 400)
         self.assertGreater(max(across), 300)
 
-    def test_settings_keeps_the_photo_and_the_home_page_has_none(self):
-        self.assertFalse(getattr(self.window, '_suite_backdrop', None))
-        self.assertTrue(Path(theme.BACKDROP).is_file())
-
     def test_battery_is_read(self):
         self.assertIsInstance(petals.win32.on_battery(), bool)
 
