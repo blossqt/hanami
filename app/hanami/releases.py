@@ -190,6 +190,7 @@ class Connections:
     def __init__(self, timeout: float, path: int = 0) -> None:
         self.timeout = timeout
         self.path = path                # which of a server's addresses to try first
+        self.carried = 0                # bytes of files brought since the last close()
         self._open: dict[tuple, http.client.HTTPConnection] = {}
         self._context = None
 
@@ -203,6 +204,7 @@ class Connections:
         for connection in self._open.values():
             connection.close()
         self._open.clear()
+        self.carried = 0
 
     def _reach(self, address, timeout, source=None) -> socket.socket:
         """socket.create_connection, but starting from another of the server's addresses each time
@@ -460,7 +462,8 @@ PAUSES = (1, 2, 5, 10, 20, 30)  # seconds between them
 WAYS = 4                        # connections a download is shared between
 AHEAD = 8                       # pieces fetched ahead of the first one still missing
 PIECE, PIECE_LEAST, PIECE_MOST = 512 << 10, 256 << 10, 4 << 20      # bytes asked for at once
-WATCH, WATCH_MOST = 8.0, 120.0  # seconds a connection's speed is judged over
+WATCH, WATCH_MOST = 4.0, 120.0  # seconds a connection's speed is judged over
+CARRY = 16 << 20                # bytes one connection brings before a new one takes over
 CRAWL = 32 << 10                # bytes a second: slower than this, a new connection is tried
 LAGGING = 8                     # and so it is when this many times slower than the best so far
 
@@ -482,12 +485,16 @@ class _Pull:
     One connection can crawl on a line that is fast for others (a ship's, 2026-12-23: 0.1 Mbps beside
     a browser's 26): with a long delay and lost packets each connection is slow by itself, and one
     may be stuck on a bad path while never quite silent. So a big stretch is shared between WAYS of
-    them, each to another of the server's addresses, and one that crawls is replaced."""
+    them, each to another of the server's addresses, and one that crawls is replaced.
+
+    That ship let each connection bring some 20 MB at full speed, and then 5 KB/s: so each brings
+    CARRY at most, and less once one is seen to be cut sooner."""
 
     def __init__(self, asset: Asset, cancel, turn, whole: bool = False) -> None:
         self.asset, self.cancel, self.turn, self.whole = asset, cancel, turn, whole
         self.stop = threading.Event()
         self.address = asset.url        # where GitHub's address led: good for an hour, so asked again if refused
+        self.carry = CARRY              # the most one connection is asked to bring
         self.best = 0.0                 # the most bytes a second any one connection has brought
         self.came = False
         self.change = threading.Condition()
@@ -511,6 +518,7 @@ class _Pull:
                 for chunk in chunks:
                     at += len(chunk)
                     brought += len(chunk)
+                    way.carried += len(chunk)
                     failed, self.came = 0, True
                     before = time.monotonic()
                     yield chunk
@@ -534,6 +542,8 @@ class _Pull:
                     way.close()
                 raise
             except _Crawling:
+                if way.carried > PIECE_LEAST:               # it was good until then
+                    self.carry = max(PIECE_LEAST, min(self.carry, way.carried * 3 // 4))
                 way.close()
                 way.path += 1
             except (OSError, http.client.HTTPException, ReleaseError) as error:
@@ -564,8 +574,10 @@ class _Pull:
                             if self.stop.is_set() or state['next'] >= end:
                                 return
                             at = state['next']
-                            upto = state['next'] = min(end, at + state['size'])
+                            upto = state['next'] = min(end, at + min(state['size'], self.carry))
                             state['out'] += 1
+                        if way.carried + upto - at > self.carry:
+                            way.close()
                         began = time.monotonic()
                         data = b''.join(self.fetch(way, at, upto))
                         took = time.monotonic() - began

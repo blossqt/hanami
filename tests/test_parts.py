@@ -31,7 +31,7 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
 WORK = Path(tempfile.mkdtemp(prefix='hanami-parts-'))
-SENT = []
+SENT, CAME = [], []
 
 
 class Ranges(http.server.BaseHTTPRequestHandler):
@@ -58,6 +58,7 @@ class Ranges(http.server.BaseHTTPRequestHandler):
             data = data[:cuts.pop(0)]
             self.close_connection = True
         SENT.append(len(data))
+        CAME.append(self.client_address)
         if not rate:
             return self.wfile.write(data)
         # A weak line: an answer takes a while, and each connection is slow - the first ones to
@@ -100,6 +101,7 @@ class PartsTest(unittest.TestCase):
         whole, rate = False, 0
         ways.clear()
         SENT.clear()
+        CAME.clear()
         cuts.clear()
         self.have, self.staged = WORK / 'have', WORK / 'staged'
         for folder in (self.have, self.staged):
@@ -248,6 +250,13 @@ class PartsTest(unittest.TestCase):
         self.assertEqual(got.read_bytes(), self.zip.read_bytes())
         self.assertLess(time.monotonic() - began, 12)           # (at 1.5 KB/s: over half an hour)
         self.assertGreater(len(ways), 4)
+
+    def test_a_connection_is_changed_before_it_has_brought_much(self):
+        """That ship cut each connection to 5 KB/s after some 20 MB."""
+        with mock.patch.multiple(releases, CARRY=700_000, PIECE_MOST=releases.PIECE):
+            got = releases.download(self.asset, WORK / 'downloads-carry')
+        self.assertEqual(got.read_bytes(), self.zip.read_bytes())
+        self.assertGreaterEqual(len(set(CAME)), 6)
 
     def test_a_line_that_is_only_slow_gets_there(self):
         """No connection is any better: each is given longer, and nothing is fetched for nothing."""
