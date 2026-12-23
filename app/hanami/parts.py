@@ -19,7 +19,7 @@ import shutil
 import zlib
 from pathlib import Path
 
-from .releases import Asset, Connections, ReleaseError
+from .releases import LINE, STALLED, Asset, Connections, ReleaseError, pull
 
 GAP = 256 << 10                 # changed files this close in the zip are fetched in one go
 WORTH_IT = 0.8                  # with more of the zip than this to fetch, the whole of it is
@@ -41,10 +41,10 @@ class _File:
             raise ReleaseError('The list of the release’s files is malformed.')
 
 
-def _listed(asset: Asset, connections: Connections) -> list[_File]:
+def _listed(asset: Asset, connections: Connections, cancel) -> list[_File]:
     if asset.listing is None:
         raise ReleaseError('The release has no list of its files.')
-    data = connections.fetch(asset.listing.url)
+    data = b''.join(pull(connections, asset.listing, 0, asset.listing.size, cancel))
     if len(data) != asset.listing.size or hashlib.sha256(data).hexdigest() != asset.listing.sha256:
         raise ReleaseError('The list of the release’s files is not the one it was signed with.')
     files = [_File(entry, asset) for entry in json.loads(data)['files']]
@@ -123,8 +123,9 @@ def _unpack(chunks, run: list[_File], staged: Path) -> None:
             raise ReleaseError('A file did not match the release.')
 
 
-def build(asset: Asset, have: Path, staged: Path, progress=None, cancel=None) -> None:
-    """The release's files in staged: taken from the version in have, or fetched."""
+def build(asset: Asset, have: Path, staged: Path, progress=None, cancel=None, first: bool = False) -> None:
+    """The release's files in staged: taken from the version in have, or fetched.
+    first: ahead of the others in the line to download."""
 
     def stopped() -> None:
         if cancel is not None and cancel.is_set():
@@ -133,8 +134,8 @@ def build(asset: Asset, have: Path, staged: Path, progress=None, cancel=None) ->
     if asset.listing is None:
         raise ReleaseError('The release has no list of its files.')
     shutil.rmtree(staged, ignore_errors=True)
-    with Connections(60) as connections:
-        files = _listed(asset, connections)
+    with Connections(STALLED) as connections:
+        files = _listed(asset, connections, cancel)
         if shutil.disk_usage(have).free < sum(file.size for file in files) + (200 << 20):
             raise ReleaseError('There is not enough free space.')     # (the installer then says so in full)
         staged.mkdir(parents=True)
@@ -148,21 +149,23 @@ def build(asset: Asset, have: Path, staged: Path, progress=None, cancel=None) ->
         if total > asset.size * WORTH_IT:
             raise ReleaseError('Most of the release is new.')
         done = 0
-        address = asset.url
+        place = LINE.join(first, total)
+
+        def turn() -> None:
+            LINE.wait(place, cancel, (lambda: progress('wait', 0, 0)) if progress else None)
 
         def counted(chunks):
             nonlocal done
             for chunk in chunks:
-                stopped()
                 done += len(chunk)
                 if progress:
                     progress('download', done, total)
                 yield chunk
 
-        for run in runs:
-            stopped()
-            if run[-1].at + run[-1].packed == run[0].at:          # only empty files
-                _unpack(iter(()), run, staged)
-                continue
-            address, chunks = connections.stream(address, run[0].at, run[-1].at + run[-1].packed)
-            _unpack(counted(chunks), run, staged)
+        try:
+            for run in runs:
+                # (a run of only empty files is nothing to fetch, and pull fetches nothing)
+                _unpack(counted(pull(connections, asset, run[0].at, run[-1].at + run[-1].packed, cancel, turn)),
+                        run, staged)
+        finally:
+            LINE.leave(place)

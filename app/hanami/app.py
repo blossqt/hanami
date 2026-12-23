@@ -68,7 +68,8 @@ WARM_AFTER = 3000                # ms after Hanami starts: what windows set up t
 VOICE_AFTER = 4000               # ms after Hanami starts: noise suppression, if it is on (once the tray is up)
 VOICE_WATCH = 2000               # ms between looks at the noise suppression's engine, while it is on
 # What the noise suppression module's Settings page says while it is installed, updated or removed
-MODULE_BUSY = {'download': 'Downloading noise suppression…', 'unpack': 'Unpacking noise suppression…',
+MODULE_BUSY = {'wait': 'Waiting to download noise suppression…', 'download': 'Downloading noise suppression…',
+               'unpack': 'Unpacking noise suppression…',
                'check': 'Verifying noise suppression…', 'quit': 'Stopping noise suppression…',
                'place': 'Installing noise suppression…', 'remove': 'Removing noise suppression…'}
 CABLE_LOOK_EVERY = 5             # seconds (status ticks) between looks at VB-CABLE while its page is in sight
@@ -411,6 +412,7 @@ class _Job:
         self.previous: list[str] = []       # what the old version had in its folder
         self.home: Path | None = None       # a copy updated where it is: its folder
         self.unasked = False                # an app's update by itself, while it is closed (_auto_update)
+        self.offline = False                # it failed for want of a connection: the release isn't at fault
         self.release = None                 # the release being put in (its version is what gets recorded)
 
 
@@ -637,6 +639,7 @@ class Controller(QObject):
         self._bridge.programs_scanned.connect(self._running_seen)
         self._programs = _ProcessPoll(self._bridge.programs_scanned.emit)
         self._self_update: str | None = None       # the version of Hanami being put in
+        self._self_update_offline = False          # it stopped for want of a connection
         self._self_update_asked = False
         self._self_update_failed = failed           # not tried again by itself while this runs
         self._staged_self: Path | None = None
@@ -1721,6 +1724,7 @@ class Controller(QObject):
             try:
                 self._bridge.hanami_staged.emit(installer.prepare_self(release, home), '')
             except releases.ReleaseError as error:
+                self._self_update_offline = isinstance(error, releases.Offline)
                 self._bridge.hanami_staged.emit(None, str(error))
             except Exception as error:  # noqa: BLE001 - said, never an error box
                 self._bridge.hanami_staged.emit(None, f'Hanami did not update: {error}')
@@ -1731,7 +1735,9 @@ class Controller(QObject):
         if staged is None:
             if self._self_update_asked:
                 self._say('Hanami', problem, icons.app_icon(), 6000)
-            self._self_update_failed = self._self_update or ''
+            # (cut off, it is tried again at the next look for updates, and goes on from there)
+            self._self_update_failed = '' if self._self_update_offline else self._self_update or ''
+            self._self_update_offline = False
             self._self_update = None
             self._update_window()
             return
@@ -1745,12 +1751,14 @@ class Controller(QObject):
 
     def _in_use(self) -> bool:
         """Whether a restart now would be in the way: a game or anything full screen in front, a
-        window of Hanami's in front (being used), its panel out, or an app being installed. An open
+        window of Hanami's in front (being used), its panel out, or an app being installed (not one only
+        downloading by itself: that goes on from where it was after the restart). An open
         window that isn't in front doesn't hold it up: it comes back after the restart (_reopen).
         Until 0.1.63 any open window did, and the update waited for as long as one stayed open."""
         used = [w for w in (self.window, self.settings_window) if w is not None and w.isVisible() and w.isActiveWindow()]
         panel_out = self.panel is not None and self.panel.isVisible()
-        return bool(theme.quiet_now() or win32.fullscreen_in_front() or used or panel_out or self.jobs)
+        return bool(theme.quiet_now() or win32.fullscreen_in_front() or used or panel_out
+                    or any(not (job.unasked and job.phase in ('wait', 'download')) for job in self.jobs.values()))
 
     def _open_windows(self) -> str:
         """The windows open now, for the restarted Hanami to open again: 'window,settings:Sound'."""
@@ -1980,6 +1988,7 @@ class Controller(QObject):
                 self._bridge.prepared.emit(job.name, installer.prepare(app, release, progress, job.cancel,
                                                                               have=job.home))
             except releases.ReleaseError as error:
+                job.offline = isinstance(error, releases.Offline)
                 self._bridge.finished.emit(job.name, str(error))
             except Exception as error:  # noqa: BLE001 - shown on the card, never an error box
                 self._bridge.finished.emit(job.name, f'{job.name} was not installed: {error}')
@@ -2067,7 +2076,7 @@ class Controller(QObject):
         module = catalog.find(name).module
         if not isinstance(result, str):
             self._update_failed.pop(name, None)
-        elif result != 'Cancelled.' and not job.cancel.is_set() and job.kind != 'uninstall' \
+        elif result != 'Cancelled.' and not job.cancel.is_set() and not job.offline and job.kind != 'uninstall' \
                 and (job.phase != 'quit' or module):        # (an app that didn't quit: again once it has)
             release = job.release or self.latest.get(name)
             if release is not None:

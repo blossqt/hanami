@@ -50,20 +50,26 @@ class Ranges(http.server.BaseHTTPRequestHandler):
             data = data[start:end + 1]
         else:
             self.send_response(200)
-        SENT.append(len(data))
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
+        if cuts and len(data) > cuts[0]:                        # the connection drops part-way
+            data = data[:cuts.pop(0)]
+            self.close_connection = True
+        SENT.append(len(data))
         self.wfile.write(data)
 
     def log_message(self, *args):
         pass
 
 
-whole = False
+whole, cuts = False, []
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Ranges)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 SITE = f'http://127.0.0.1:{server.server_address[1]}'
 os.environ['HANAMI_RELEASE_SITE'] = SITE
+
+
+releases.PAUSES = (0.01,)
 
 
 def noise(size: int, seed: int) -> bytes:
@@ -81,6 +87,7 @@ class PartsTest(unittest.TestCase):
         global whole
         whole = False
         SENT.clear()
+        cuts.clear()
         self.have, self.staged = WORK / 'have', WORK / 'staged'
         for folder in (self.have, self.staged):
             shutil.rmtree(folder, ignore_errors=True)
@@ -142,6 +149,72 @@ class PartsTest(unittest.TestCase):
         whole = True
         with self.assertRaisesRegex(releases.ReleaseError, 'part'):
             parts.build(self.asset, self.have, self.staged)
+
+    def test_a_connection_that_drops_is_made_again(self):
+        cuts.extend([100, 100_000, 50_000])
+        parts.build(self.asset, self.have, self.staged)
+        self.assertEqual(self.made(), NEW)
+        self.assertEqual(cuts, [])
+
+    def test_a_whole_download_goes_on_from_where_it_was(self):
+        folder = WORK / 'downloads'
+        shutil.rmtree(folder, ignore_errors=True)
+        cancel = threading.Event()
+        cuts.extend([700_000, 500_000])                         # dropped twice, then cancelled
+        with self.assertRaisesRegex(releases.ReleaseError, 'Cancelled'):
+            releases.download(self.asset, folder, lambda done, _: done > 2_000_000 and cancel.set(), cancel)
+        kept = (folder / (self.zip.name + '.part')).stat().st_size
+        self.assertGreater(kept, 2_000_000)
+        (folder / 'App-1.0.0-win64.zip.part').write_bytes(b'an older one')
+        SENT.clear()
+        seen = []
+        got = releases.download(self.asset, folder, lambda *said: seen.append(said))
+        self.assertEqual(got.read_bytes(), self.zip.read_bytes())
+        self.assertEqual(seen[0], (kept, self.asset.size))
+        self.assertEqual(sum(SENT), self.asset.size - kept)
+        self.assertEqual([p.name for p in folder.iterdir()], [self.zip.name])
+
+    def test_one_kept_that_is_damaged_is_not_believed_and_not_kept(self):
+        folder = WORK / 'downloads'
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
+        (folder / (self.zip.name + '.part')).write_bytes(b'x' * 1000)
+        with self.assertRaisesRegex(releases.ReleaseError, 'did not match'):
+            releases.download(self.asset, folder)
+        self.assertEqual(list(folder.iterdir()), [])
+        self.assertEqual(releases.download(self.asset, folder).read_bytes(), self.zip.read_bytes())
+
+    def test_without_a_connection_it_says_so_soon(self):
+        gone = replace(self.asset, url='http://127.0.0.1:9/x', listing=replace(self.asset.listing, url=f'{SITE}/x'))
+        site, os.environ['HANAMI_RELEASE_SITE'] = os.environ['HANAMI_RELEASE_SITE'], 'http://127.0.0.1:9'
+        try:
+            with self.assertRaises(releases.Offline):
+                releases.download(gone, WORK / 'downloads-offline')
+        finally:
+            os.environ['HANAMI_RELEASE_SITE'] = site
+
+    def test_one_at_a_time_hanami_first_then_the_smallest(self):
+        line, order, cancel = releases.Line(), [], threading.Event()
+        big = line.join(False, 200)
+        line.wait(big)
+        places = {'hanami': line.join(True, 46), 'small': line.join(False, 85), 'big': big}
+
+        def go(name):
+            line.wait(places[name])
+            order.append(name)
+            line.leave(places[name])
+
+        threads = [threading.Thread(target=go, args=(name,)) for name in ('big', 'small', 'hanami')]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(order, ['hanami', 'small', 'big'])
+        line.join(True, 1)
+        told = []
+        cancel.set()
+        with self.assertRaisesRegex(releases.ReleaseError, 'Cancelled'):
+            line.wait(line.join(False, 1), cancel, lambda: told.append(1))
 
     def test_cancelling_stops_it(self):
         cancel = threading.Event()

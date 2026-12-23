@@ -30,6 +30,7 @@ import os
 import re
 import ssl
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -56,6 +57,10 @@ ENV_SITE, ENV_KEY = 'HANAMI_RELEASE_SITE', 'HANAMI_RELEASE_KEY'
 
 class ReleaseError(RuntimeError):
     """Why a check or an install cannot go ahead, in words fit to show."""
+
+
+class Offline(ReleaseError):
+    """The connection gave out: nothing is wrong with the release, and trying again may work."""
 
 
 def parse_version(text) -> tuple | None:
@@ -185,6 +190,9 @@ class Connections:
         return self
 
     def __exit__(self, *_) -> None:
+        self.close()
+
+    def close(self) -> None:
         for connection in self._open.values():
             connection.close()
         self._open.clear()
@@ -231,6 +239,11 @@ class Connections:
             response.read(MOST)
             url = where
         said = response.getheader('Content-Range') or ''
+        if response.status == 429 or response.status >= 500:
+            connection.close()
+            raise ConnectionError(f'GitHub answered {response.status}')         # for now: worth trying again
+        if response.status == 200 and start == 0 and response.getheader('Content-Length') == str(end):
+            return url, iter(lambda: response.read(1 << 16), b'')           # all of it, as asked for
         if response.status != 206 or not said.startswith(f'bytes {start}-{end - 1}/'):
             connection.close()
             raise ReleaseError('GitHub did not send the part of the release asked for.')
@@ -280,7 +293,7 @@ def _named_version(manifest: bytes) -> str | None:
     return '.'.join(map(str, version)) if version else None
 
 
-def latest(app: SuiteApp, timeout: float = 15, connections: Connections | None = None) -> Release:
+def latest(app: SuiteApp, timeout: float = 30, connections: Connections | None = None) -> Release:
     """The app's newest release, verified. Raises ReleaseError and nothing else.
 
     The signature is fetched from the release the manifest names, not from the "latest release"
@@ -328,7 +341,7 @@ def latest(app: SuiteApp, timeout: float = 15, connections: Connections | None =
         raise ReleaseError(f'{app.name}’s release could not be read: {error}') from None
 
 
-def latest_all(apps, timeout: float = 15) -> dict:
+def latest_all(apps, timeout: float = 30) -> dict:
     """Each app's newest release, or in words why there is none to show: name -> Release or str.
     Several are asked about at once, so one that is slow to answer holds up no other."""
     waiting, results = list(apps), {}
@@ -364,36 +377,132 @@ def file_digest(path: Path) -> tuple:
     return size, digest.hexdigest()
 
 
-def download(asset: Asset, folder: Path, progress=None, cancel=None) -> Path:
+class Line:
+    """Whose turn it is to download: one at a time, as a weak connection shared by four apps finishes
+    none of them. Hanami itself first, then what is smallest - one that comes later with less to
+    fetch goes ahead of one under way, which goes on where it was."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._places: list[tuple] = []
+        self._count = 0
+
+    def join(self, first: bool, size: int) -> tuple:
+        with self._changed:
+            self._count += 1
+            place = (not first, size, self._count)
+            self._places.append(place)
+            return place
+
+    def leave(self, place: tuple) -> None:
+        with self._changed:
+            self._places.remove(place)
+            self._changed.notify_all()
+
+    def wait(self, place: tuple, cancel=None, waiting=None) -> None:
+        """Until it is this one's turn. waiting() is called once if that isn't now."""
+        with self._changed:
+            told = False
+            while min(self._places) != place:
+                if cancel is not None and cancel.is_set():
+                    raise ReleaseError('Cancelled.')
+                if waiting and not told:
+                    told = True
+                    waiting()
+                self._changed.wait(0.5)
+
+
+LINE = Line()
+STALLED = 30                    # seconds without a byte: the connection is given up, and a new one tried
+TRIES, FIRST_TRIES = 60, 3      # tries in a row that bring nothing: once some of it came, and before
+PAUSES = (1, 2, 5, 10, 20, 30)  # seconds between them
+
+
+def _pause(seconds: float, cancel) -> None:
+    if cancel is None:
+        time.sleep(seconds)
+    else:
+        cancel.wait(seconds)
+
+
+def pull(connections: Connections, asset: Asset, start: int, end: int, cancel=None, turn=None):
+    """A release file's bytes from start up to end, as they arrive. A connection that stalls or drops
+    is made again, and goes on from where it was. turn: waits until this download may go on."""
+    at, failed, limit = start, 0, FIRST_TRIES if start == 0 else TRIES
+    while at < end:
+        if cancel is not None and cancel.is_set():
+            raise ReleaseError('Cancelled.')
+        if turn:
+            turn()
+        try:
+            # always from GitHub's own address: the one it leads to is good for an hour only
+            _, chunks = connections.stream(asset.url, at, end)
+            for chunk in chunks:
+                if cancel is not None and cancel.is_set():
+                    raise ReleaseError('Cancelled.')
+                at += len(chunk)
+                failed, limit = 0, TRIES
+                yield chunk
+                if turn:
+                    turn()
+            if at < end:
+                raise ConnectionError('the connection ended early')
+        except (OSError, http.client.HTTPException) as error:
+            connections.close()
+            failed += 1
+            if failed >= limit:
+                raise Offline(f'The download stopped: {getattr(error, "reason", None) or error}. '
+                              'It goes on from here next time.') from None
+            _pause(PAUSES[min(failed, len(PAUSES)) - 1], cancel)
+        except GeneratorExit:
+            if at < end:                        # not wanted to the end: not left half read
+                connections.close()
+            raise
+
+
+def download(asset: Asset, folder: Path, progress=None, cancel=None, first: bool = False, waiting=None) -> Path:
     """Fetch a release file and prove it is the one the signed manifest
-    describes - size and SHA-256 - before anything opens it."""
+    describes - size and SHA-256 - before anything opens it. What came of one
+    that was cancelled or cut off is kept (.part), and gone on from.
+    first: ahead of the others in the line. waiting: told if it has to wait there."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     final = folder / asset.name
     if final.exists() and file_digest(final) == (asset.size, asset.sha256):
         return final
     part = final.with_name(final.name + '.part')
-    digest, done = hashlib.sha256(), 0
+    place = None
     try:
-        with open_url(asset.url, timeout=60) as response, part.open('wb') as out:
-            for chunk in iter(lambda: response.read(1 << 16), b''):
-                if cancel is not None and cancel.is_set():
-                    raise ReleaseError('Cancelled.')
-                done += len(chunk)
-                if done > asset.size:
-                    raise ReleaseError('The download is bigger than the release says.')
+        for other in folder.glob(f'{asset.name.split("-")[0]}-*.part'):
+            if other != part:
+                other.unlink(missing_ok=True)               # an older version's, never to be finished
+        digest, done = hashlib.sha256(), 0
+        with part.open('ab') as out, Connections(STALLED) as connections:
+            with part.open('rb') as had:
+                for chunk in iter(lambda: had.read(1 << 20), b''):
+                    digest.update(chunk)
+                    done += len(chunk)
+            if done > asset.size:
+                out.truncate(0)
+                digest, done = hashlib.sha256(), 0
+            place = LINE.join(first, asset.size - done)
+            if progress and done:
+                progress(done, asset.size)                  # gone on from
+            for chunk in pull(connections, asset, done, asset.size, cancel,
+                              lambda: LINE.wait(place, cancel, waiting)):
                 out.write(chunk)
                 digest.update(chunk)
+                done += len(chunk)
                 if progress:
                     progress(done, asset.size)
-        if done != asset.size or digest.hexdigest() != asset.sha256:
+        if digest.hexdigest() != asset.sha256:
             _verified.clear()                   # published again since, perhaps: read afresh next time
+            part.unlink(missing_ok=True)
             raise ReleaseError('The download did not match the release, so it was not installed.')
-    except ReleaseError:
-        part.unlink(missing_ok=True)
-        raise
-    except (urllib.error.URLError, OSError) as error:
-        part.unlink(missing_ok=True)
-        raise ReleaseError(f'The download failed: {getattr(error, "reason", None) or error}') from None
-    os.replace(part, final)
+        os.replace(part, final)
+    except OSError as error:
+        raise ReleaseError(f'The download failed: {error}') from None
+    finally:
+        if place is not None:
+            LINE.leave(place)
     return final
