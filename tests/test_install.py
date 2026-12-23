@@ -122,6 +122,60 @@ class ReleaseTest(unittest.TestCase):
         (SITE / 'test/cached/releases/latest/download/latest.json').write_bytes(last)
         self.assertEqual(releases.latest(cached).version, '1.0.0', 'the last release, believed until the cache catches up')
 
+    def test_all_are_asked_at_once_and_what_is_known_is_not_fetched_again(self):
+        """As GitHub does it: the "latest release" address leads to the release's own files. A release
+        verified before costs one request, a newer one is found, and one app's trouble is its own."""
+        asked, connections, together = [], set(), threading.Barrier(2, timeout=10)
+
+        class GitHub(Quiet):
+            protocol_version = 'HTTP/1.1'
+
+            def do_GET(self):
+                asked.append(self.path)
+                connections.add(self.client_address)
+                repo, latest, name = self.path.partition('/releases/latest/download/')
+                if not latest:
+                    return super().do_GET()
+                if meet and repo in ('/test/one', '/test/two'):
+                    together.wait()                         # answered only once both are asked
+                try:
+                    version = json.loads((SITE / self.path[1:]).read_bytes())['version']
+                except OSError:
+                    return self.send_error(404)
+                self.send_response(302)
+                self.send_header('Location', f'{repo}/releases/download/v{version}/{name}')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), partial(GitHub, directory=str(SITE)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        apps = [SuiteApp(name, '', f'{name}.exe', WORK / 'x', f'test/{name.lower()}', 'unused', single_exe=True)
+                for name in ('One', 'Two', 'None')]
+        publish('test/one', 'One', '1.0.0', 'One.exe', b'MZ one')
+        publish('test/two', 'Two', '1.0.0', 'Two.exe', b'MZ two')
+        site = os.environ['HANAMI_RELEASE_SITE']
+        os.environ['HANAMI_RELEASE_SITE'] = f'http://127.0.0.1:{server.server_address[1]}'
+        try:
+            meet = True
+            found = releases.latest_all(apps)
+            self.assertEqual((found['One'].version, found['Two'].version), ('1.0.0', '1.0.0'))
+            self.assertIn('no release yet', found['None'])
+            self.assertEqual(len(asked), 3 + 3 + 1)
+            self.assertLessEqual(len(connections), 3, 'a connection is kept from one request to the next')
+            asked.clear()
+            self.assertEqual(releases.latest_all(apps[:2]), {name: found[name] for name in ('One', 'Two')})
+            self.assertEqual(len(asked), 2)
+            meet = False
+            publish('test/one', 'One', '1.1.0', 'One.exe', b'MZ newer')
+            self.assertEqual(releases.latest_all(apps)['One'].version, '1.1.0')
+            # known by the key that signed it: with another key, the release is not believed
+            os.environ['HANAMI_RELEASE_KEY'] = 'ab' * 32
+            self.assertIsInstance(releases.latest_all(apps[:1])['One'], str)
+        finally:
+            os.environ.update(HANAMI_RELEASE_SITE=site, HANAMI_RELEASE_KEY=KEY)
+            server.shutdown()
+            server.server_close()
+
     def test_an_app_without_releases_says_so(self):
         missing = SuiteApp('Missing', '', 'Missing.exe', WORK / 'x', 'test/missing', 'unused')
         with self.assertRaisesRegex(releases.ReleaseError, 'no release yet'):
@@ -198,12 +252,14 @@ class InstallTest(unittest.TestCase):
         left = folder(programs / 'Keytap.new', {'Keytap.exe': b'MZ'})
         only_copy = folder(programs / 'Keytap.old', {'Keytap.exe': b'MZ'})
         mine = folder(programs / 'Hanami.new', {'Hanami.exe': b'MZ'})
-        work = folder(WORK / 'work', {'Keytap.zip.part': b'PK'})
+        work = folder(WORK / 'work', {'Keytap.zip': b'PK', 'Old.zip.part': b'PK', 'Cut off.zip.part': b'PK'})
+        long_ago = time.time() - installer.KEPT_FOR - 60
+        os.utime(work / 'Old.zip.part', (long_ago, long_ago))
         with mock.patch.object(installer, 'WORK', work), \
                 mock.patch.object(installer.win32, 'running_programs', lambda: set()):
             installer.clear_stale()
         self.assertFalse(left.exists())
-        self.assertEqual(list(work.iterdir()), [])
+        self.assertEqual([file.name for file in work.iterdir()], ['Cut off.zip.part'], 'to be gone on from')
         self.assertTrue(only_copy.exists() and mine.exists())
 
     def test_a_new_folder_a_program_runs_from_is_left(self):

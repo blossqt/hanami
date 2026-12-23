@@ -706,7 +706,7 @@ class InstallProgressTests(_Controlled):
         staged = WORK / 'progress' / 'Grabbit.new'
         staged.mkdir(parents=True, exist_ok=True)
 
-        def prepare(app, release, progress, cancel):
+        def prepare(app, release, progress, cancel, have=None):
             for done in range(1, 2001):
                 progress('download', done * 65536, 2000 * 65536)
             for done in range(1, 1001):
@@ -760,7 +760,7 @@ class BuiltHereUpdateTests(_Controlled):
                 mock.patch.dict(hanami.catalog.BY_NAME, {'Keytap': dataclasses.replace(entry, dev_build=built)}), \
                 mock.patch.object(self.controller, '_holding', lambda name: False), \
                 mock.patch.object(self.controller, 'version_of', lambda name, exe: '1.0.0'), \
-                mock.patch.object(hanami.installer, 'prepare', lambda app, release, progress, cancel: staged), \
+                mock.patch.object(hanami.installer, 'prepare', lambda app, release, progress, cancel, have=None: staged), \
                 mock.patch.object(hanami.installer, 'finish',
                                   lambda app, staged, previous, home=None: placed.append(home) or ['Keytap.exe']), \
                 mock.patch.object(self.suitetheme, 'game_in_front', lambda: False):
@@ -3137,7 +3137,7 @@ class VoiceModuleTests(_Controlled):
         try:
             c.settings.update_hanami = True
             with mock.patch.object(c, '_holding', lambda n: c.voice.alive()), \
-                    mock.patch.object(hanami.installer, 'prepare', lambda app, rel, progress, cancel: staged), \
+                    mock.patch.object(hanami.installer, 'prepare', lambda app, rel, progress, cancel, have=None: staged), \
                     mock.patch.object(hanami.installer, 'finish', finish), \
                     mock.patch.object(hanami.theme, 'quiet_now', lambda: False):
                 c._releases_checked({name: release})            # the normal check: it goes in by itself
@@ -3197,7 +3197,7 @@ class VoiceModuleTests(_Controlled):
         self.assertIn('noise suppression 1.2.0', c._newer_names(), 'Settings > Updates names it too')
         staged = self.root / 'Programs' / 'HanamiVoice.new'
         staged.mkdir()
-        with mock.patch.object(hanami.installer, 'prepare', lambda app, rel, progress, cancel: staged), \
+        with mock.patch.object(hanami.installer, 'prepare', lambda app, rel, progress, cancel, have=None: staged), \
                 mock.patch.object(hanami.installer, 'finish', lambda *a, **k: ['HanamiVoice.exe']):
             window.module_update.click()
             self.assertIn(name, c.jobs)

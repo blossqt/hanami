@@ -43,7 +43,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Callable
 
-from . import catalog, releases, win32
+from . import catalog, parts, releases, win32
 from .catalog import SuiteApp
 from .releases import Release, ReleaseError
 
@@ -206,15 +206,34 @@ def place(app: SuiteApp, staged: Path, previous: list[str], home: Path | None = 
 
 
 def prepare(app: SuiteApp, release: Release, progress: Progress | None = None, cancel=None,
-            staged: Path | None = None) -> Path:
+            staged: Path | None = None, have: Path | None = None) -> Path:
     """Steps 1-3: download, unpack and check, beside the install (or into staged) - all
-    while the old version may still be running. Returns the staged folder."""
+    while the old version may still be running. Returns the staged folder.
+    have: the folder of the version already here, from which what didn't change is taken."""
     if release.asset is None:
         raise ReleaseError(f'{app.name} {release.version} has no Windows download.')
     (staged.parent if staged else catalog.programs()).mkdir(parents=True, exist_ok=True)
-    archive = releases.download(release.asset, WORK, (lambda d, t: progress('download', d, t)) if progress else None,
-                                cancel)
     staged = staged or _beside(app, '.new')
+    have = have or catalog.install_dir(app)
+    if not app.single_exe and have.is_dir():
+        try:
+            parts.build(release.asset, have, staged, progress, cancel, first=app is catalog.HANAMI)
+            if progress:
+                progress('check', 0, 0)
+            check(app, staged, release.version)
+            if cancel is not None and cancel.is_set():
+                raise ReleaseError('Cancelled.')
+            return staged
+        except releases.Offline:
+            shutil.rmtree(staged, ignore_errors=True)
+            raise                                   # (the whole release would not come through either)
+        except Exception:  # noqa: BLE001 - whatever went wrong, the whole release is fetched instead
+            shutil.rmtree(staged, ignore_errors=True)
+            if cancel is not None and cancel.is_set():
+                raise ReleaseError('Cancelled.') from None
+    archive = releases.download(release.asset, WORK, (lambda d, t: progress('download', d, t)) if progress else None,
+                                cancel, first=app is catalog.HANAMI,
+                                waiting=(lambda: progress('wait', 0, 0)) if progress else None)
     try:
         stage(app, archive, progress, staged)
         if progress:
@@ -309,7 +328,7 @@ def prepare_self(release: Release, home: Path, progress: Progress | None = None,
                  app: SuiteApp = catalog.HANAMI) -> Path:
     """Steps 1-3 for Hanami itself: its newest release downloaded, unpacked beside its folder as
     <folder>.new, and checked - while this one runs on. Returns that folder."""
-    return prepare(app, release, progress, cancel, staged=beside(home, '.new'))
+    return prepare(app, release, progress, cancel, staged=beside(home, '.new'), have=home)
 
 
 def _remove(path: Path) -> None:
@@ -393,14 +412,25 @@ def sweep(folder: Path) -> None:
         shutil.rmtree(gone, ignore_errors=True)
 
 
+KEPT_FOR = 14 * 24 * 3600        # seconds a download cut off is kept, to be gone on from
+
+
+def _goes_on(file: Path) -> bool:
+    try:
+        return file.suffix == '.part' and time.time() - file.stat().st_mtime < KEPT_FOR
+    except OSError:
+        return False
+
+
 def clear_stale() -> None:
-    """What an earlier run left, quit or stopped part-way: downloads in the work folder, and apps'
+    """What an earlier run left, quit or stopped part-way: downloads in the work folder
+    (but not one cut off lately, which is gone on from), and apps'
     half-made <App>.new folders. Only while no job can be under way - at start, on the windows'
     thread, so that none begins meanwhile. Hanami's own .new is clear_leftovers', as the new
     version may still be running from it. No .old is touched: it can be the only good copy."""
     if WORK.is_dir():
         for file in WORK.iterdir():
-            if file.is_file():
+            if file.is_file() and not _goes_on(file):
                 _discard(file)
     running = None
     for app in catalog.SUITE + catalog.MODULES:

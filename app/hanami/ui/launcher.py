@@ -86,7 +86,7 @@ _ICON_BUTTON = 30                       # a button's width, as an icon
 _BUTTON_PADDING = 34                    # a button's width, past its words: suitetheme's 16 px padding
                                         # each side and its 1 px border
 
-_BUSY = {'download': 'Downloading', 'unpack': 'Unpacking', 'check': 'Verifying',
+_BUSY = {'wait': 'Waiting to download', 'download': 'Downloading', 'unpack': 'Unpacking', 'check': 'Verifying',
          'place': 'Installing', 'quit': 'Waiting for the app to quit', 'remove': 'Removing'}
 
 
@@ -500,9 +500,9 @@ class AppCard(QFrame):
         self._dress(self.quit, 'Quit', 'cross')
         self.quit.setVisible(s.in_tray and not busy)
         self._dress(self.cancel, 'Cancel', 'cross')
-        self.cancel.setVisible(busy and s.busy in ('download', 'unpack', 'quit'))
+        self.cancel.setVisible(busy and s.busy in ('wait', 'download', 'unpack', 'quit'))
         self._words = [w for w, on in ((words, not busy), ('Update', s.update and not busy), ('Quit', s.in_tray and not busy),
-                                       ('Cancel', busy and s.busy in ('download', 'unpack', 'quit'))) if on]
+                                       ('Cancel', busy and s.busy in ('wait', 'download', 'unpack', 'quit'))) if on]
         self.more.setVisible(not busy)
 
         if not rebuild_menu:
