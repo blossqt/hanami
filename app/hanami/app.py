@@ -1562,14 +1562,7 @@ class Controller(QObject):
         exes = self._unrecorded_exes([app.name for app in catalog.SUITE + catalog.MODULES])
 
         def work():
-            results = {}
-            for app in apps:
-                try:
-                    results[app.name] = releases.latest(app)
-                except releases.ReleaseError as error:
-                    results[app.name] = str(error)
-                except Exception as error:  # noqa: BLE001 - a bug here must not take Hanami down
-                    results[app.name] = f'The update check failed: {error}'
+            results = releases.latest_all(apps)
             self._versions_with(results, exes)
             self._bridge.checked.emit(results)
 

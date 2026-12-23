@@ -14,18 +14,26 @@ catalog. A download is then believed only if its size and SHA-256 are the ones
 the signed manifest gives. So nobody who got into a GitHub account - or between
 this PC and GitHub - can get Hanami to install anything the app's own release
 key didn't sign.
+
+A check is kept light, for slow connections: every app is asked about at once (latest_all), over
+connections that are kept open between requests, and a release already verified since Hanami
+started is not fetched again - the "latest release" address answers with the version it leads to.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
 import ssl
+import threading
 import urllib.error
+import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -142,9 +150,88 @@ def open_url(url: str, timeout: float):
     return urllib.request.urlopen(request, timeout=timeout, context=context)
 
 
-def _fetch(url: str, timeout: float) -> bytes:
-    with open_url(url, timeout) as response:
-        return response.read(1 << 20)          # a manifest is a few hundred bytes
+MOST = 1 << 20                  # a manifest is a few hundred bytes
+WORKERS = 4                     # how many apps are asked about at once
+REDIRECTS = (301, 302, 303, 307, 308)
+_LEADS_TO = re.compile(r'/releases/download/v(\d+\.\d+\.\d+)/' + re.escape(MANIFEST_NAME) + '$')
+
+# Releases verified since Hanami started: (repo, key, version) -> Release.
+_verified: dict[tuple, 'Release'] = {}
+
+
+class Connections:
+    """Connections kept open from one request to the next, one to each host. Opening one is most of
+    what a small file costs on a slow connection, and a release's two files take five requests.
+    For one thread at a time."""
+
+    def __init__(self, timeout: float) -> None:
+        self.timeout = timeout
+        self._open: dict[tuple, http.client.HTTPConnection] = {}
+        self._context = None
+
+    def __enter__(self) -> 'Connections':
+        return self
+
+    def __exit__(self, *_) -> None:
+        for connection in self._open.values():
+            connection.close()
+        self._open.clear()
+
+    def _connect(self, scheme: str, host: str, port: int | None) -> http.client.HTTPConnection:
+        if scheme != 'https':
+            return http.client.HTTPConnection(host, port, timeout=self.timeout)
+        if self._context is None:
+            self._context = ssl.create_default_context()
+        proxy = '' if urllib.request.proxy_bypass(host) else urllib.request.getproxies().get('https', '')
+        if not proxy:
+            return http.client.HTTPSConnection(host, port, timeout=self.timeout, context=self._context)
+        via = urllib.parse.urlsplit(proxy if '://' in proxy else f'http://{proxy}')
+        connection = http.client.HTTPSConnection(via.hostname, via.port or 80, timeout=self.timeout,
+                                                 context=self._context)
+        headers = {}
+        if via.username:
+            login = f'{urllib.parse.unquote(via.username)}:{urllib.parse.unquote(via.password or "")}'
+            headers['Proxy-Authorization'] = 'Basic ' + base64.b64encode(login.encode()).decode()
+        connection.set_tunnel(host, port or 443, headers)
+        return connection
+
+    def ask(self, url: str) -> tuple[int, str, bytes]:
+        """One request: its status, where it leads (a redirect's address, or ''), and its body."""
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme != 'https' and not (_test_site() and url.startswith(_test_site() + '/')):
+            raise ValueError('not a secure address')
+        key = (parts.scheme, parts.hostname, parts.port)
+        path = (parts.path or '/') + (f'?{parts.query}' if parts.query else '')
+        while True:
+            kept = self._open.get(key)
+            connection = kept or self._connect(*key)
+            self._open[key] = connection
+            try:
+                connection.request('GET', path, headers={'User-Agent': f'Hanami/{__version__}'})
+                response = connection.getresponse()
+                body = response.read(MOST)
+                if not response.isclosed():         # more than is wanted: not left half read
+                    connection.close()
+                where = response.getheader('Location') if response.status in REDIRECTS else ''
+                return response.status, urllib.parse.urljoin(url, where) if where else '', body
+            except (OSError, http.client.HTTPException) as error:
+                connection.close()
+                self._open.pop(key, None)
+                # One kept open may have been closed by the server since: once more, on a new one.
+                if kept is None or isinstance(error, TimeoutError):
+                    raise
+
+    def fetch(self, url: str) -> bytes:
+        """A file, wherever its address leads."""
+        for _ in range(6):
+            status, where, body = self.ask(url)
+            if where:
+                url = where
+            elif status == 200:
+                return body
+            else:
+                raise urllib.error.HTTPError(url, status, 'refused', None, None)
+        raise ValueError('too many redirects')
 
 
 def _named_version(manifest: bytes) -> str | None:
@@ -157,38 +244,79 @@ def _named_version(manifest: bytes) -> str | None:
     return '.'.join(map(str, version)) if version else None
 
 
-def latest(app: SuiteApp, timeout: float = 15) -> Release:
+def latest(app: SuiteApp, timeout: float = 15, connections: Connections | None = None) -> Release:
     """The app's newest release, verified. Raises ReleaseError and nothing else.
 
     The signature is fetched from the release the manifest names, not from the "latest release"
     address as the manifest is: GitHub caches the two files apart, and for a few minutes after a
     release one can be the new release's and the other the last one's - a pair that would never
     match, and would look like a forgery."""
+    if connections is None:
+        with Connections(timeout) as connections:
+            return latest(app, timeout, connections)
+    key = public_key(app)
     base = f'{site(app)}/releases/latest/download'
     try:
-        manifest = _fetch(f'{base}/{MANIFEST_NAME}', timeout)
+        status, where, manifest = connections.ask(f'{base}/{MANIFEST_NAME}')
+        if where:
+            leads_to = _LEADS_TO.search(urllib.parse.urlsplit(where).path)
+            known = _verified.get((app.repo, key, leads_to.group(1))) if leads_to else None
+            if known is not None:
+                return known                    # one small answer, and nothing more to fetch
+            manifest = connections.fetch(where)
+        elif status != 200:
+            raise urllib.error.HTTPError(base, status, 'refused', None, None)
         named = _named_version(manifest)
         try:
-            signature = _fetch(f'{site(app)}/releases/download/v{named}/{SIGNATURE_NAME}' if named
-                               else f'{base}/{SIGNATURE_NAME}', timeout)
+            signature = connections.fetch(f'{site(app)}/releases/download/v{named}/{SIGNATURE_NAME}' if named
+                                          else f'{base}/{SIGNATURE_NAME}')
         except urllib.error.HTTPError as error:
             if error.code != 404 or not named:
                 raise
-            signature = _fetch(f'{base}/{SIGNATURE_NAME}', timeout)
+            signature = connections.fetch(f'{base}/{SIGNATURE_NAME}')
     except urllib.error.HTTPError as error:
         if error.code == 404:
             raise ReleaseError(f'{app.name} has no release yet.') from None
         if error.code in (403, 429):
             raise ReleaseError('GitHub’s rate limit was reached. Try again in an hour.') from None
         raise ReleaseError(f'GitHub answered {error.code}.') from None
-    except (urllib.error.URLError, OSError, ValueError):
+    except (OSError, http.client.HTTPException, ValueError):
         raise ReleaseError('GitHub could not be reached. Check the internet connection.') from None
     try:
-        return verify_and_parse(app, manifest, signature)
+        release = verify_and_parse(app, manifest, signature, key)
+        _verified[(app.repo, key, release.version)] = release
+        return release
     except ReleaseError:
         raise
     except Exception as error:                  # a bug here must not take Hanami down
         raise ReleaseError(f'{app.name}’s release could not be read: {error}') from None
+
+
+def latest_all(apps, timeout: float = 15) -> dict:
+    """Each app's newest release, or in words why there is none to show: name -> Release or str.
+    Several are asked about at once, so one that is slow to answer holds up no other."""
+    waiting, results = list(apps), {}
+    lock = threading.Lock()
+
+    def work() -> None:
+        with Connections(timeout) as connections:
+            while True:
+                with lock:
+                    if not waiting:
+                        return
+                    app = waiting.pop(0)
+                try:
+                    results[app.name] = latest(app, timeout, connections)
+                except ReleaseError as error:
+                    results[app.name] = str(error)
+                except Exception as error:  # noqa: BLE001 - a bug here must not take Hanami down
+                    results[app.name] = f'The update check failed: {error}'
+
+    count = min(WORKERS, len(waiting))
+    with ThreadPoolExecutor(max(1, count), thread_name_prefix='hanami-check') as pool:
+        for _ in range(count):
+            pool.submit(work)
+    return results
 
 
 def file_digest(path: Path) -> tuple:
@@ -223,6 +351,7 @@ def download(asset: Asset, folder: Path, progress=None, cancel=None) -> Path:
                 if progress:
                     progress(done, asset.size)
         if done != asset.size or digest.hexdigest() != asset.sha256:
+            _verified.clear()                   # published again since, perhaps: read afresh next time
             raise ReleaseError('The download did not match the release, so it was not installed.')
     except ReleaseError:
         part.unlink(missing_ok=True)
