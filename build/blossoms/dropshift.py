@@ -8,51 +8,60 @@ ukon-petals.bloom the petals of a drop: a clip for each shape and colour, a fram
 import json, multiprocessing, struct, sys, zlib
 from pathlib import Path
 import numpy as np
-from flowers import DUSK, INK, calyx, ease, hang, leaf, petal, rot, stamens, tube, wave
-from petalwork import Scene
+from flowers import DUSK, INK, ease, wave
+from petalwork import Scene, arch, branch, calyx, leafbud, petal, rot, sprig, stamens, tube
 
 OPENING, AGEING, LOOP = 40, 10, 40
-MENU, MIDDLE = (250, 240), (125, 88)        # the menu's drawing, and what of it lies in the menu's middle
+FIRST = .64, .42, .26, .16                  # how far each ring of petals is open to begin with: never a shut bud
+MENU, MIDDLE = (456, 380), (140, 266)        # the menu's drawing, and what of it lies in the menu's middle
 PETALS = {'cream': {'petal': '#e9e3a8', 'back': '#c3b978', 'edge': '#8d8a50'},
           'pink': {'petal': '#eab0bd', 'back': '#c3b978', 'edge': '#8d8a50'}}
 
 
-def ukon(size, at, L, o, age, t, stem, leaves=(), nod=-14, turn=-12, dark=True):
-    """One flower. o: 0 a bud, 1 open; age: how pink its heart is; t: round its sway; stem: where its
-    stalk starts, and what it bends toward."""
-    sc = Scene(*size); w = wave(t); m = ease(o)
-    R = rot(72 + (nod - 72) * ease(o * 1.3) + 3 * wave(t, 1, .2), turn * m + 4 * w, 4 * w)
-    p = np.array([at[0] + L * .035 * w, at[1] + L * .30 * (1 - m) + L * .02 * wave(t, 2), 0.])
-    if stem[1] < size[1]:       # and on down, for the tallest menu
-        tube(sc, (stem[0] + 13, size[1] + 6, -L * .7), (stem[0], stem[1], -L * .7), L * .034, L * .03, 4,
-             mid=(stem[0] + 9, stem[1] + 34, -L * .7))
-    tube(sc, (stem[0], stem[1], -L * .7), hang(p, R, L * (.3 * m + .42 * (1 - m))), max(1, L * .03), max(.8, L * .026), 4,
-         mid=(stem[2], stem[3], -L * .6))
-    for ph, long, x, y, seed in leaves:
-        leaf(sc, rot(12, 5 * wave(t, 1, ph / 360)), (x, y, -L * .7), ph + 3 * wave(t, 1, .2), long, 5, seed=seed, wide_=.19)
-    calyx(sc, R, p, L * (.09 + .06 * (1 - m)), L * (.3 + .12 * (1 - m)), 4)
+def ukon(sc, neck, L, o, age, t, foot, nod=-18, turn=-12, roll=0, seed=0, ph=0., out=.4, sink=.3):
+    """One flower, hung by its neck. o: 0 a loose cup, 1 open; age: how pink its heart is; t: round its sway; foot: where
+    its stalk leaves the shared one. At first it looks well down, and it lifts its face as it opens."""
+    w = wave(t, 1, ph); m = ease(.5 + .5 * o)
+    R = rot(-52 + (nod + 52) * ease(o * 1.1) + 3 * wave(t, 1, ph + .2), turn * m + 4 * w, 4 * w)
+    neck = np.asarray(neck, float) + np.array([L * .035 * w, L * .02 * wave(t, 2, ph), 0])
+    deep = L * .30; p = neck + R @ np.array([0, 0, deep])
+    arch(sc, foot, p, R, deep, 4, max(.8, L * .026), out, sink)
+    calyx(sc, R, p, L * (.10 + .04 * (1 - m)), deep, 4, phi0=roll, shape='funnel', lift=64 * (1 - m), bend=36 * (1 - m), long=3.2)
     for r, (n, long, lift, bend, z) in enumerate(((5, 1, 3, 6, 0), (5, .90, 18, 6, 3), (4, .70, 36, 8, 6), (2, .50, 54, 14, 8))):
-        mine = float(ease(np.clip(o * 1.45 - .15 * r, 0, 1)))
+        mine = float(ease(o * (1 - FIRST[r]) + FIRST[r]))
         for i in range(n):
-            petal(sc, R, p, 360 * i / n + r * 37, L * long * (.62 + .38 * mine), wide=.41,
+            petal(sc, R, p, roll + 360 * i / n + r * 37, L * long * (.70 + .30 * o), wide=.41,
                   lift=(lift + 3 * (i % 2)) * mine + 66 * (1 - mine), bend=bend * mine + 58 * (1 - mine),
                   cup=.42 + .45 * (1 - mine), notch=.07 * mine, nw=.07, ruffle=.02, z0=(z + (i % 2) * 1.2) * L / 72 * mine,
-                  r0=2 * L / 72, ramp=0, seed=i + r * 5, vein=.13 if L > 40 else 0, dens=min(.55, L / 60),
+                  r0=2 * L / 72, ramp=0, seed=i + r * 5 + seed, vein=.13 if L > 40 else 0, dens=min(.55, L / 60),
                   tone=lambda s, u, r=r: .44 + .44 * np.minimum(s * 1.3, 1) - .02 * r,
                   blush=lambda s, u, r=r: np.clip(age * (1.25 + .12 * r - 1.55 * s ** .8), 0, 1))
-    if o > .55:
-        stamens(sc, R, p, 15 if L > 40 else 9, L * .30 * m, (5, 40), (1, 2), seed=1, z0=8 * L / 72, size=max(.7, 1.2 * L / 72))
-    im = sc.draw(INK['dropshift'], edge=0 if dark else .36, shade=1 if L > 40 else .8)
-    if dark:
-        k = im[..., 3] == 255
-        im[k, :3] = np.round(im[k, :3] * np.minimum(1, DUSK['dropshift'] * 1.1))
+    if o > .2:
+        stamens(sc, R, p, 24 if L > 40 else 9, L * .30 * m, (5, 50), (1, 2), seed=1 + seed, z0=8 * L / 72, size=max(.7, 1.2 * L / 72))
+
+
+def dusk(im, by):
+    k = im[..., 3] == 255
+    im[k, :3] = np.round(im[k, :3] * np.minimum(1, by))
     return im
 
 
 def menu(t, dark):
-    im = ukon(MENU, (126, 84), 72, 1, .9, t, (98, 186, 86, 140), ((150, 62, 101, 146, 1), (40, 56, 100, 152, 2)),
-              nod=30, turn=-34, dark=dark)
+    """A cluster on the stalk it shares, hung from a branch that comes in from the upper right; leaves from the same bud."""
+    sc = Scene(*MENU); w = wave(t); x, y = MIDDLE; spur = np.array([x + 66, y - 120, -56])
+    branch(sc, ((x + 330, y - 262, -64), (x + 230, y - 186, -64), (x + 140, y - 142, -63), (x + 66, y - 130, -62),
+                (x + 6, y - 134, -62), (x - 44, y - 150, -62)), 6.4, 1.2, 3, knots=(.3, .5, .72, .86))
+    leafbud(sc, (x - 43.5, y - 150, -61), 208, 7, 3, .2)
+    tube(sc, (x + 65, y - 130, -60), spur, 3, 2.4, 3)
+    fork = spur + (-3 + .6 * w, 44, 2)
+    tube(sc, spur, fork, 1.7, 1.6, 4, mid=spur + (2, 24, 0))
+    for phi, long, seed, ph in ((158, 62, 1, .1), (6, 54, 2, .5), (52, 34, 4, .8)):
+        sprig(sc, spur + (0, 0, -3), phi, long, 5, 4, seed, .17, 24, 2.5 * wave(t, 1, ph))
+    ukon(sc, (x + 4, y - 7, -21), 72, 1, .9, t, fork, nod=-18, turn=-14, out=.75, sink=.05)
+    ukon(sc, (x + 92, y + 6, -46), 54, 1, 0., t, fork + (.5, -5, 0), nod=-22, turn=26, roll=25, seed=2, ph=.2, out=.5, sink=.25)
+    im = sc.draw(INK['dropshift'], edge=0 if dark else .36)
     if dark:                    # deep, as white words run over it; laid on thinly it turned grey
+        im = dusk(im, DUSK['dropshift'] * 1.1)
         k = im[..., 3] == 255
         c = im[k, :3].astype(float)
         grey = c.mean(1, keepdims=True)
@@ -61,7 +70,10 @@ def menu(t, dark):
 
 
 def progress(o, age, t, dark):
-    return ukon((68, 78), (34, 35), 29, .12 + .88 * o, age * 1.35, t, (30, 78, 36, 58), turn=-6, dark=dark)
+    sc = Scene(68, 78)
+    ukon(sc, (34, 36, -8), 29, o, age * 1.35, t, (47, -4, -24), turn=-8, out=-.1, sink=.45)
+    im = sc.draw(INK['dropshift'], edge=0 if dark else .36, shade=.8)
+    return dusk(im, DUSK['dropshift'] * 1.1) if dark else im
 
 
 def packed(pair):

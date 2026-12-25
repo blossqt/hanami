@@ -124,14 +124,52 @@ def stamens(sc, R, at, n, L, spread, ramps, seed=1, r0=1.5, z0=1, size=1.25, swa
         c = c @ R.T + np.asarray(at,float); wide(sc,c,np.full(len(c),.5),ramps[0],.62)
         ball(sc,c[-1]+np.array([0,0,.6]),size,ramps[1],.62)
 
-def calyx(sc, R, at, r, L, ramp, star=5, back=True, phi0=36, lobes=True, tone=.45):
-    """the cup under a flower, and its pointed sepals"""
-    k = np.linspace(0,1,int(L*2.5))[:,None]; c = np.array([0,0,-1])*(1-k)*L; c = c @ R.T + np.asarray(at,float)
-    prof = r*(.55+.45*np.sin(pi*(k[:,0]*.75+.12)))
-    wide(sc,c,prof,ramp,tone)
-    if lobes:
-        for i in range(star): petal(sc,R,at,phi0+72*i,r*3.1,wide=.24,lift=2,bend=-25,cup=.4,notch=0,r0=r*.6,z0=-1.5,ramp=ramp,vein=0,tone=lambda s,u:.55-.2*s,q=.8)
+def calyx(sc, R, at, r, L, ramp, star=5, phi0=18, tone=.45, shape='funnel', lift=10, bend=0, long=3.1, slim=.21):
+    """The cup under a flower and its pointed sepals, which lie against the backs of the petals: lift is theirs.
+    shape: 'slim' a narrow tube, 'funnel', 'bell', or 'urn': round, with a narrower mouth."""
+    k = np.linspace(0,1,int(L*2.5)+3)[:,None]; c = np.array([0,0,-1])*(1-k)*L; c = c @ R.T + np.asarray(at,float)
+    j = k[:,0]                                # 0 at the stalk, 1 at the petals
+    prof = {'slim':.55+.30*np.sin(pi*np.minimum(j*.9+.05,1)), 'funnel':.34+.62*j**1.3, 'bell':.40+.55*np.sin(pi/2*np.minimum(j*1.5,1)),
+            'urn':.42+1.0*np.sin(pi*np.minimum(j*.72+.10,1))**1.2-.22*j}[shape]
+    wide(sc,c,r*prof,ramp,tone)
+    for i in range(star): petal(sc,R,at,phi0+72*i,r*long,wide=slim,lift=lift,bend=bend,cup=.4,notch=0,r0=r*.55,z0=-1.6,ramp=ramp,vein=0,tone=lambda s,u:.55-.2*s,q=.8)
 
-def leaf(sc, R, at, phi, L, ramp, wide_=.2, lift=10, bend=-25, seed=0):
-    def tone(s,u): return .5+.18*(u<0)-.26*(np.abs(u)<.07)-.13*((((s*7-np.abs(u)*1.1)%1)<.14))
-    petal(sc,R,at,phi,L,wide=wide_,lift=lift,bend=bend,cup=.7,notch=0,ruffle=.03,ramp=ramp,vein=0,tone=tone,seed=seed,q=.95,rise=.85)
+def through(pts, n):
+    """a smooth line through these points"""
+    p = np.array(pts,float); p = np.vstack([2*p[0]-p[1],p,2*p[-1]-p[-2]]); o = []
+    for a,b,c,d in zip(p,p[1:],p[2:],p[3:]):
+        k = np.linspace(0,1,60,endpoint=False)[:,None]; o.append(.5*(2*b+(c-a)*k+(2*a-5*b+4*c-d)*k*k+(3*b-a-3*c+d)*k**3))
+    o = np.vstack(o+[p[-2:-1]]); s = np.r_[0,np.cumsum(np.linalg.norm(np.diff(o,axis=0),axis=1))]; g = np.linspace(0,s[-1],n)
+    return np.column_stack([np.interp(g,s,o[:,q]) for q in range(3)])
+
+def branch(sc, pts, r0, r1, ramp, knots=(.16,.37,.58,.79)):
+    """a branch through these points, r0 thick to r1, a little uneven, with a ring where each old bud was"""
+    c = through(pts,900); k = np.linspace(0,1,900)
+    r = (r0+(r1-r0)*k**.8)*(1+.07*np.sin(k*41)*np.sin(k*17))+sum(.15*r0*np.exp(-((k-j)/.010)**2)*(1-.6*j) for j in knots)
+    wide(sc,c,r,ramp,.46); return c
+
+def leafbud(sc, at, way, L, ramp, fat=.26):
+    """the slim pointed bud, of leaves, at a twig's end"""
+    w = np.array([cos(rad(way)),sin(rad(way)),0]); k = np.linspace(0,1,int(L*4))
+    wide(sc,np.asarray(at,float)+w*L*k[:,None],L*fat*np.sin(pi*np.minimum(k*.86+.14,1))**.8+.25,ramp,.5)
+
+def sprig(sc, foot, phi, L, ramp, stem, seed=0, wd=.17, droop=30, sway=0.):
+    """A young leaf: its stalk runs on as the midrib. Half folded, toothed, drawn out to a point, bent by its weight."""
+    n = int(L*3)+20; k = np.linspace(0,1,n); f0 = np.radians(phi+sway); g = (np.radians(90)-f0+pi)%tau-pi
+    f = f0+np.sign(g)*np.minimum(np.abs(g),np.radians(droop))*k**1.3
+    c = np.zeros((n,3)); c[1:,0] = np.cumsum(np.cos(f[1:]))*L/n; c[1:,1] = np.cumsum(np.sin(f[1:]))*L/n; c += np.asarray(foot,float); c[:,2] += 4*k
+    nr = np.stack([-np.sin(f),np.cos(f),0*f],1); nr *= np.where(nr[:,1:2]>0,1,-1)           # to its lower side
+    q = np.clip((k-.17)/.83,0,1); h = wd*L*1.12*np.sin(pi*q**.70)**1.15*(1+.11*(((q*15+seed*.3)%1)-.5)*(q<.93))
+    j = np.linspace(-1,1,int(wd*L*5)+6); w = np.where(j>0,.74,1.)*j
+    p = c[:,None]+nr[:,None]*(w[None,:,None]*h[:,None,None]); p[...,2] -= .4+np.abs(w)*.8
+    tn = np.where(j>0,.34,.62)[None]+.16*(1-np.abs(j))[None]-.20*(((q[:,None]*8-np.abs(j)[None]*1.3)%1)<.17)
+    ok = (q>0)&(h>.12); sc.add(p[ok].reshape(-1,3),np.clip(tn[ok],0,1).ravel(),ramp)
+    wide(sc,c+np.array([0,0,.8]),np.where(k<.18,L*.014+.2,L*.009*(1-k)+.02)*(k<.97),stem,.55)
+
+def arch(sc, foot, at, R, neck, ramp, r=1.05, out=.4, sink=.35, bow=.4, grow=0.):
+    """A flower's stalk, from the spur over and down to the foot of its calyx, neck behind the flower at `at`, which it
+    meets in line. out, sink: how far across and down it first heads; bow: how early it turns to the flower;
+    grow: how much thicker it ends, for a flower that comes near."""
+    back = R @ np.array([0,0,-1.]); s = np.asarray(foot,float); e = np.asarray(at,float)+back*neck; d = e-s; L = np.linalg.norm(d)
+    k = np.linspace(0,1,int(L*3)+8)[:,None]; a = s+np.array([d[0]*out,d[1]*sink,0]); b = e+(back*.6+np.array([-d[0]/L*.25,-.45,0]))*L*bow
+    c = (1-k)**3*s+3*k*(1-k)**2*a+3*k*k*(1-k)*b+k**3*e; wide(sc,c,r*(1+grow*k[:,0]+.35*k[:,0]**6),ramp,.5); return c
