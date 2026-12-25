@@ -205,7 +205,7 @@ class SoundPopup(QWidget):
                          | Qt.NoDropShadowWindowHint | Qt.WindowTransparentForInput)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        theme.frost(self)
+        theme.frost(self, own_mode=True)       # light or dark by what is behind it
         self.name = ''
         self.glyph = SPEAKER
         self._fading = None
@@ -244,6 +244,7 @@ class SoundPopup(QWidget):
     def _leave(self) -> None:
         self._fading = theme.fade_out(self)
 
+    @theme.in_mode
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
