@@ -2,6 +2,7 @@ r"""Draws the apps' cherry blossoms and packs them into the .bloom file each app
 
     python build\blossoms\pack.py hanami out\blossom.bloom        (needs numpy, which no app does)
     python build\blossoms\pack.py panel app\hanami\ui\panel.bloom                 (the edge panel's)
+    python build\blossoms\pack.py phone ...\grabbit\android-native\app\src\main\res\raw\blossom.bloom   (Grabbit's phone app's)
 
 A .bloom file: b'BLM1', the length of a JSON head, the head, then every frame, each zlib-packed: how
 many colours it has, those for a dark window, those for a light one (ARGB), and a byte a pixel. The head
