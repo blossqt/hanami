@@ -370,6 +370,59 @@ class LensTests(unittest.TestCase):
                 mock.patch.object(suitetheme, 'glass_clear', return_value=100):
             self.assertLess(suitetheme._frost_tint(window), 10, 'a light, calm backdrop stays clear')
 
+    @staticmethod
+    def _behind(*colours):
+        """How bright what is behind a pop-up is, half of it (or all) in each colour."""
+        page = QPixmap(64, 64)
+        painter = QPainter(page)
+        for i, colour in enumerate(colours):
+            painter.fillRect(i * 64 // len(colours), 0, 64, 64, QColor(colour))
+        painter.end()
+        return suitetheme._tone(page, QRectF(0, 0, 64, 64))
+
+    def _read_worst(self, window, *colours):
+        """The least contrast the window's dim words have over any of the colours behind it."""
+        with suitetheme.mode_of(window):
+            c, fill = suitetheme._colors(suitetheme.is_dark(), True), suitetheme._frost_fill(window)
+        spots = [suitetheme._mix(QColor(colour), QColor(fill.rgb()), fill.alphaF()) for colour in colours]
+        return min(suitetheme._contrast(suitetheme._relative(c.dim), suitetheme._relative(s)) for s in spots)
+
+    def test_an_own_mode_pop_up_turns_light_or_dark_by_what_is_behind(self):
+        """Keytap's picker, light, over a dark sign-in page: dark words on a dark grey (2026-12-25)."""
+        for system in (False, True):
+            for colours, dark in ((('#16141f',), True), (('#ffffff',), False), (('#16141f', '#ffffff'), system)):
+                with self.subTest(system=system, colours=colours), \
+                        mock.patch.object(suitetheme, '_system_dark', return_value=system), \
+                        mock.patch.object(suitetheme, 'glass_clear', return_value=100):
+                    window = QWidget()
+                    suitetheme.frost(window, own_mode=True)
+                    child = QWidget(window)
+                    suitetheme.restyle(child, lambda: f'color: {suitetheme.colors().text.name()};')
+                    window._suite_tone = self._behind(*colours)
+                    suitetheme._choose_mode(window)
+                    with suitetheme.mode_of(child):
+                        self.assertEqual(suitetheme.is_dark(), dark)
+                        self.assertIn(suitetheme.colors().text.name(), child.styleSheet(), 'styled again to match')
+                    self.assertEqual(suitetheme.is_dark(), system, 'only inside mode_of')
+                    self.assertGreaterEqual(self._read_worst(window, *colours), suitetheme.DIM_READ - 0.1)
+
+    def test_a_pop_up_of_one_mode_is_readable_over_anything(self):
+        for system in (False, True):
+            for colours in (('#000000',), ('#777777',), ('#ffffff',), ('#000000', '#ffffff')):
+                with self.subTest(system=system, colours=colours), \
+                        mock.patch.object(suitetheme, '_system_dark', return_value=system), \
+                        mock.patch.object(suitetheme, 'glass_clear', return_value=100):
+                    window = QWidget()
+                    window._suite_tone = self._behind(*colours)
+                    self.assertGreaterEqual(self._read_worst(window, *colours), suitetheme.DIM_READ - 0.1)
+
+    def test_a_pop_up_near_the_line_does_not_flicker(self):
+        for system in (False, True):
+            line = suitetheme._GO_LIGHT if system else suitetheme._GO_DARK
+            for now in (False, True):
+                for mean in (line - 0.02, line + 0.02):
+                    self.assertEqual(suitetheme._mode_over(mean, system, now), now)
+
     def test_a_pop_up_that_paints_its_own_words_keeps_one_tint(self):
         """frost(own_words=True): the words change colour, not the glass (2026-11-30)."""
         window = QWidget()
