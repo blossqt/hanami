@@ -4,3 +4,9 @@ sha256:14286fa208377cb656d2a2950cd52dae1ff9d5a51d8836e0d6efd2ab6f88c8c0  # app/h
 sha256:6d9b865124f5e12d66ea5dd3c88511029d651ed432e181ebaa192c8ce22b7e6f  # app/hanami/ui/panel.jpg: the panel backdrop
 sha256:751b9268804d99e37742190bf6b0a4afa3d29a417055de4b7ed1f51a86464b1c  # launcher-dark.png: the launcher, for the README
 sha256:e8d2287787ab2836e92f0319cdde4299fe04997ae71344e57e4b59717ea01adc  # reference/picture-1.png: the edge panel
+sha256:bccac332f67c3b5191bd6130b50d9cddd7e9068e256bab340c4297e08975bac5  # app/hanami/ui/app_icons/Dockline.png: reviewed suite icon
+sha256:3b1908eb7635c2c167c16e22163a5b95897383ab6c2a0247f02489f9fa8ab735  # app/hanami/ui/app_icons/Dropshift.png: reviewed suite icon
+sha256:8ac3bbd48544c056ed7e5319c8b761b8130abad5d2b9e1484548df4c16537ff1  # app/hanami/ui/app_icons/Grabbit.png: reviewed suite icon
+sha256:deceb25fc8e23b08c7b7a6ff7f08da51cea28d8464a08c03cbb6f5c7211bfdc6  # app/hanami/ui/app_icons/HomeworkHub.png: reviewed suite icon
+sha256:de22117a9b077ab1cda647b7f9cd0401222bbd11f134e4672e55de9b3367af54  # app/hanami/ui/app_icons/Keyglow.png: reviewed suite icon
+sha256:2ed27c9e87d3795d92526e37a0dfc867059e714841d5219ed3bb10938cb1e90d  # app/hanami/ui/app_icons/Keytap.png: reviewed suite icon

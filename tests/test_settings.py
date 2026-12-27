@@ -775,6 +775,83 @@ class BuiltHereUpdateTests(_Controlled):
         self.assertIsNone(self.controller.settings.installed('Keytap'), 'not recorded as installed by Hanami')
 
 
+class FirstUseTests(_Controlled):
+    def test_icons_before_install_and_after_resize(self):
+        from hanami.ui import launcher
+        from unittest.mock import patch
+        launcher.catalog_icon.cache_clear()
+        images = []
+        with patch.object(launcher, 'placeholder_icon', side_effect=AssertionError('missing artwork')):
+            for app in hanami.catalog.SUITE:
+                card = launcher.AppCard(app)
+                card.show_state(launcher.CardState())
+                image = card.icon.pixmap().toImage()
+                self.assertFalse(image.isNull())
+                self.assertNotIn(image, images)
+                images.append(image)
+                card.set_tier(launcher.ICONS)
+                self.assertEqual(card.open.accessibleName(), 'Install')
+                self.assertEqual(card.icon.pixmap().width(), round(card.icon.width() * card.devicePixelRatioF()))
+                self.assertEqual(launcher.catalog_icon(app.name, 48, 2).width(), 96)
+                self.assertFalse(self.controller._menu_icon(app.name, None).isNull())
+                self.assertFalse(self.controller._panel_icon(app.name, WORK / 'missing.exe').isNull())
+                card.close()
+
+    def test_failed_checks_offer_retry_then_clear(self):
+        from unittest.mock import Mock, patch
+        from hanami.ui.launcher import LauncherWindow
+        c = self.controller
+        c.window = LauncherWindow()
+        c.settings_window = Mock()
+        try:
+            with patch.object(c, '_auto_update'), patch.object(c, '_show_voice_module'):
+                c._releases_checked({'Hanami': 'Offline'})
+                self.assertFalse(c._just_found_nothing())
+                self.assertIn('Try again', c.window.foot.text())
+                self.assertIn('incomplete', c.settings_window.show_checked.call_args.args[0])
+                asset = hanami.releases.Asset('Hanami-Setup.exe', 100, '0' * 64, '')
+                c._releases_checked({'Hanami': hanami.releases.Release('Hanami', hanami.__version__, '', '', asset)})
+                self.assertIn('up to date', c.window.foot.text())
+        finally:
+            c.window.close()
+            c.settings_window = None
+
+    def test_outage_is_reported_once_and_keeps_install_errors(self):
+        from unittest.mock import patch
+        c = self.controller
+        c.problems['Keytap'] = 'Installation failed.'
+        with patch.object(c, '_auto_update'), patch.object(c.settings, 'exe', return_value=None):
+            c._releases_checked({a.name: 'Offline' for a in hanami.catalog.SUITE})
+            self.assertEqual(c.card_state('Keytap').problem, 'Installation failed.')
+            self.assertEqual(c.card_state('Keyglow').problem, '')
+            asset = hanami.releases.Asset('Setup.exe', 100, '0' * 64, '')
+            result = hanami.releases.Release('Keytap', '1.0.0', '', '', asset)
+            c._releases_checked({'Keytap': result, 'Keyglow': 'Download unavailable.'})
+            self.assertEqual(c.card_state('Keytap').problem, 'Installation failed.')
+            self.assertEqual(c.card_state('Keyglow').problem, 'Download unavailable.')
+
+    def test_registered_setup_can_update_without_claiming_other_copies(self):
+        import winreg
+        from unittest.mock import patch, MagicMock
+        c = self.controller
+        for app in hanami.catalog.SUITE:
+            exe = hanami.catalog.installed_exe(app)
+            with patch.object(c.settings, 'exe', return_value=exe), \
+                    patch.object(c.settings, 'installed', return_value=None), \
+                    patch.object(c, 'version_of', return_value='1.0.0'), \
+                    patch.object(winreg, 'OpenKey', return_value=MagicMock()) as opened, \
+                    patch.object(winreg, 'QueryValueEx', return_value=(str(exe.parent) + '\\', winreg.REG_SZ)) as read:
+                asset = hanami.releases.Asset('Setup.exe', 100, '0' * 64, '')
+                c.latest[app.name] = hanami.releases.Release(app.name, '2.0.0', '', '', asset)
+                self.assertTrue(c.update_available(app.name))
+                self.assertEqual(c.built_here(app.name), exe.parent)
+                self.assertTrue(opened.call_args.args[1].endswith('\\blossqt.' + exe.stem + '_is1'))
+                read.return_value = (str(WORK), winreg.REG_SZ)
+                self.assertFalse(c.update_available(app.name))
+                read.side_effect = FileNotFoundError
+                self.assertIsNone(c.built_here(app.name))
+
+
 class KeyglowCatalogTests(_Controlled):
     """Keyglow remains available before installation and after removal."""
 

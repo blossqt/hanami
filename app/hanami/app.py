@@ -41,7 +41,7 @@ from .host import TrayHost
 from .hotkeys import Hotkeys, HotkeyError, normalize
 from .stats import Sampler
 from .ui import icons, pins, suitesettings, theme
-from .ui.launcher import CardState, LauncherWindow, placeholder_icon
+from .ui.launcher import CardState, LauncherWindow, catalog_icon
 from .ui.screentext import ScreenText
 from .ui.panel import BUTTONS, PAGES, SENSITIVITY, SENSITIVITY_LIMITS, TAB_LIMITS, TAB_LOOK, EdgePanel
 from .ui.settings import SettingsWindow, glyph_font
@@ -592,6 +592,8 @@ class Controller(QObject):
         self._checking = False
         self._checked_at = 0.0
         self._checked_wall = 0.0
+        self._check_failures: set[str] = set()
+        self._check_errors: dict[str, str] = {}
         self._versions: dict[tuple, str] = {}
         self._bridge = _Bridge(self)
         self._bridge.checked.connect(self._releases_checked)
@@ -1255,7 +1257,7 @@ class Controller(QObject):
         latest = self.latest.get(name)
         newer = latest.version if installed and self.update_available(name) else ''
         told = bool(version and latest is not None and not releases.is_newer(latest.version, version))
-        self.settings_window.show_module(installed, busy, fraction, self.problems.get(name, ''),
+        self.settings_window.show_module(installed, busy, fraction, self.problems.get(name) or self._check_errors.get(name, ''),
                                          self.settings.installed(name) is not None, bool(self._cable_busy),
                                          version=version, newer=newer, checking=self._checking,
                                          latest=told)
@@ -1373,17 +1375,17 @@ class Controller(QObject):
             key = (str(exe), exe.stat().st_mtime)
         except OSError:
             key = None
-        kept = self._panel_icons.get(name)
-        if kept is not None and kept[0] == key:
-            return kept[1]
         ratio = self.panel.devicePixelRatioF()
+        kept = self._panel_icons.get(name)
+        if kept is not None and kept[0] == (key, ratio):
+            return kept[1]
         image = win32.exe_icon(exe, round(48 * ratio)) if key else None
         if image is not None:
             pixmap = QPixmap.fromImage(image)
             pixmap.setDevicePixelRatio(ratio)
         else:
-            pixmap = placeholder_icon(name, 48)
-        self._panel_icons[name] = (key, pixmap)
+            pixmap = catalog_icon(name, 48, ratio)
+        self._panel_icons[name] = ((key, ratio), pixmap)
         return pixmap
 
     def _menu_icon(self, name: str, exe: Path | None) -> QIcon:
@@ -1398,7 +1400,7 @@ class Controller(QObject):
         if kept is not None and kept[0] == key:
             return kept[1]
         image = win32.exe_icon(exe, 32) if key else None
-        icon = QIcon(QPixmap.fromImage(image)) if image is not None else QIcon(placeholder_icon(name, 32))
+        icon = QIcon(QPixmap.fromImage(image)) if image is not None else QIcon(catalog_icon(name, 32))
         self._menu_icons[name] = (key, icon)
         return icon
 
@@ -1518,12 +1520,14 @@ class Controller(QObject):
             self.window.cards[name].show_state(self.card_state(name))
 
     def built_here(self, name: str) -> Path | None:
-        """The folder of this PC's own build of an app, which Hanami didn't install and updates
+        """The folder of a local build or registered Setup install that Hanami updates
         where it is. Not a copy pointed to by hand. (Homework Hub, with an updater of its own,
         is offered its updates too, but not put in by itself: _auto_update.)"""
         app = catalog.find(name)
         exe = self.settings.exe(name)
-        if exe is None or exe != app.dev_build or self.settings.installed(name):
+        if exe is None or self.settings.installed(name):
+            return None
+        if exe != app.dev_build and not (exe == catalog.installed_exe(app) and win32.setup_registered(app.exe_name, exe.parent)):
             return None
         return exe.parent
 
@@ -1595,14 +1599,20 @@ class Controller(QObject):
 
     def _app_checked(self, name: str, result) -> None:
         self._checking_apps.discard(name)
+        if isinstance(result, releases.Release) and result.asset is not None:
+            self._check_failures.discard(name)
+        else:
+            self._check_failures.add(name)
+        self._check_errors.pop(name, None)
         if isinstance(result, releases.Release):
             self.latest[name] = result
-            self.problems.pop(name, None)
             self._forget_unknown_versions()
             exe = self.settings.exe(name)
             record = self.settings.installed(name)
             have = str(record.get('version') or '') if record else self.version_of(name, exe)
-            if self.update_available(name):
+            if result.asset is None:
+                note = 'This release has no Windows download.'
+            elif self.update_available(name) or (have and releases.is_newer(result.version, have)):
                 note = f'Version {result.version} is available.'
             elif exe is None or not have:
                 # not here, or its version not yet told: only what the newest is (never "up to date"
@@ -1613,6 +1623,7 @@ class Controller(QObject):
         else:
             note = str(result) or 'The update check failed.'
         self._update_window()
+        self._show_checked()
         self._card_note(name, note, 6000)
 
     def _card_note(self, name: str, note: str, ms: int = 0) -> None:
@@ -1624,15 +1635,18 @@ class Controller(QObject):
         self._checking = False
         self._checked_at = time.monotonic()
         self._checked_wall = time.time()
+        self._check_failures = {name for name, answer in results.items()
+                                if not isinstance(answer, releases.Release) or answer.asset is None}
         self._forget_unknown_versions()
+        # A network outage belongs in the footer once, not on every empty card.
+        # A successful version lookup cannot resolve an installation error.
+        self._check_errors.clear()
+        repeated = len(results) > 1 and all(isinstance(r, str) for r in results.values()) and len(set(results.values())) == 1
         for name, result in results.items():
             if isinstance(result, releases.Release):
                 self.latest[name] = result
-                self.problems.pop(name, None)
-            elif catalog.known(name) and name not in self.jobs:
-                # A failed check only matters for an app that isn't here: one
-                # that is keeps working, and is checked again later.
-                self.problems[name] = result if self.settings.exe(name) is None else ''
+            elif not repeated and catalog.known(name) and name not in self.jobs and self.settings.exe(name) is None:
+                self._check_errors[name] = result
         self._auto_update()
         for app in catalog.SUITE:
             if self.update_available(app.name) and app.name not in self.jobs \
@@ -1864,6 +1878,9 @@ class Controller(QObject):
             found = ('Everything is up to date.' if not out else
                      f'An update is available for {out[0]}.' if len(out) == 1 else
                      f'Updates are available for {", ".join(out[:-1])} and {out[-1]}.')
+            if self._check_failures:
+                retry = 'The update check was incomplete. Check again.'
+                found = f'{found} {retry}' if out else retry
             text = f'Checked {when}. {found}'
         self.settings_window.show_checked(text, self._checking)
 
@@ -1902,6 +1919,7 @@ class Controller(QObject):
         job = self.jobs[name] = _Job(name, kind)
         job.home = home
         self.problems.pop(name, None)
+        self._check_errors.pop(name, None)
         self._download(job)
 
     def uninstall_app(self, name: str, ask: bool = True) -> None:
@@ -2380,7 +2398,7 @@ class Controller(QObject):
         return CardState(exe=exe, running=self.is_running(name), in_tray=name in self.host.members,
                          version=self.version_of(name, exe), installed=self.settings.installed(name) is not None,
                          latest=release.version if release and release.asset else '',
-                         update=self.update_available(name), problem=self.problems.get(name, ''),
+                         update=self.update_available(name), problem=self.problems.get(name) or self._check_errors.get(name, ''),
                          busy=job.phase if job else '', done=job.done if job else 0,
                          total=job.total if job else 0, starting=name in self._starting)
 
@@ -2392,14 +2410,15 @@ class Controller(QObject):
         for app in catalog.SUITE:
             self.window.cards[app.name].show_state(self.card_state(app.name))
         mine = self.latest.get(catalog.HANAMI.name)
-        self.window.show_checking(self._checking, self._just_found_nothing())
+        self.window.show_checking(self._checking, self._just_found_nothing(), bool(self._check_failures))
         self.window.show_hanami(mine.version if mine and releases.is_newer(mine.version, __version__) else '',
                                 self._self_update or '', self.hanami_update() is not None,
                                 waiting=self._staged_self is not None and not self._self_update_asked)
 
     def _just_found_nothing(self) -> bool:
         """Looked in the last minute, and nothing here is out of date."""
-        return bool(self._checked_wall) and time.time() - self._checked_wall < 60 and not self._newer_names()
+        return (not self._check_failures and bool(self._checked_wall)
+                and time.time() - self._checked_wall < 60 and not self._newer_names())
 
     def _newer_names(self) -> list[str]:
         """What the last look found, as names and versions."""
@@ -2509,7 +2528,7 @@ class Controller(QObject):
                 'listening': self.host.listening, 'running': sorted(self._running),
                 'checking': self._checking,
                 'latest': {n: r.version for n, r in self.latest.items()},
-                'problems': {n: p for n, p in self.problems.items() if p},
+                'problems': {n: p for n, p in (self._check_errors | self.problems).items() if p},
                 'installed': {a.name: self.settings.installed(a.name) for a in catalog.SUITE
                               if self.settings.installed(a.name)},
                 'jobs': {n: j.phase for n, j in self.jobs.items()},

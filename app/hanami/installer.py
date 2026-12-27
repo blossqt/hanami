@@ -11,7 +11,7 @@ administrator is needed. Installing and updating are the same steps:
      refusing anything that would land outside it;
   3. check the exe is the version the release promised and that it starts
      (--self-test), so a broken build never replaces one that works;
-  4. move what the old version had out of the way, into <App>.old, move the
+  4. move what the old version had out of the way, into a unique backup, move the
      new one in, and only then delete the old. A failure part-way puts the
      old version back.
 
@@ -167,6 +167,26 @@ def check(app: SuiteApp, staged: Path, version: str) -> None:
 
 # ------------------------------------------------------------------ placing
 
+def _backup(home: Path) -> Path:
+    # A later retry or startup cleanup must never erase an incomplete rollback.
+    try:
+        return Path(tempfile.mkdtemp(prefix=home.name + '.recovery-', dir=home.parent))
+    except OSError:
+        raise ReleaseError(f'Could not create a backup in {home.parent}. Check folder permissions and free space.') from None
+
+
+def _restore(old: Path, home: Path, names: list[str]) -> None:
+    for name in names:
+        try:
+            (old / name).rename(home / name)
+        except OSError:
+            pass  # Restore the remaining files even if one is locked.
+    try:
+        old.rmdir()  # Only remove an empty backup.
+    except OSError:
+        raise ReleaseError(f'Windows could not restore all files. Close the app and recover the remaining files from {old}.') from None
+
+
 def place(app: SuiteApp, staged: Path, previous: list[str], home: Path | None = None) -> list[str]:
     """Swap the staged files in for the old version's, in its install folder or in home.
     Returns what is now installed."""
@@ -175,9 +195,7 @@ def place(app: SuiteApp, staged: Path, previous: list[str], home: Path | None = 
     if not target.exists():
         staged.rename(target)
         return new
-    old = _beside(app, '.old')
-    shutil.rmtree(old, ignore_errors=True)
-    old.mkdir()
+    old = _backup(target)
     moved_out, moved_in = [], []
     try:
         for name in sorted(set(previous) | set(new)):
@@ -193,12 +211,7 @@ def place(app: SuiteApp, staged: Path, previous: list[str], home: Path | None = 
                 (target / name).rename(staged / name)
             except OSError:
                 pass
-        for name in moved_out:
-            try:
-                (old / name).rename(target / name)
-            except OSError:
-                pass
-        shutil.rmtree(old, ignore_errors=True)
+        _restore(old, target, moved_out)
         raise ReleaseError(f'Some of {app.name}’s files are in use. Quit {app.name} and try again.') from None
     shutil.rmtree(old, ignore_errors=True)
     shutil.rmtree(staged, ignore_errors=True)
@@ -340,12 +353,10 @@ def _remove(path: Path) -> None:
 
 def swap_in(staged: Path, home: Path) -> None:
     """Step 4 for Hanami itself, run by the new version from staged once the old one has quit:
-    what the old version has of the new one's names goes to <folder>.old, the new one is copied
+    what the old version has of the new one's names goes to a unique backup, the new one is copied
     in, and the old deleted. Anything else in the folder stays. A failure part-way puts the old
     version back, whole."""
-    old = beside(home, '.old')
-    shutil.rmtree(old, ignore_errors=True)
-    old.mkdir()
+    old = _backup(home)
     new = sorted(p.name for p in staged.iterdir())
     moved_out, copied_in, copying = [], [], None
     try:
@@ -363,13 +374,11 @@ def swap_in(staged: Path, home: Path) -> None:
             copying = None
     except OSError:
         for name in copied_in + ([copying] if copying else []):
-            _remove(home / name)
-        for name in moved_out:
             try:
-                (old / name).rename(home / name)
+                _remove(home / name)
             except OSError:
-                pass
-        shutil.rmtree(old, ignore_errors=True)
+                pass  # Other files can still be restored.
+        _restore(old, home, moved_out)
         raise ReleaseError('Some of Hanami’s files are in use, so it was not updated.') from None
     shutil.rmtree(old, ignore_errors=True)
 

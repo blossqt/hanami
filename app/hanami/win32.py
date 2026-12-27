@@ -67,6 +67,19 @@ def in_front(hwnd: int) -> bool:
 
 # --------------------------------------------------------------------------- icons
 
+def setup_registered(exe_name: str, folder: Path) -> bool:
+    """Only update an external copy in place if Windows Setup owns this exact location."""
+    import winreg
+    key = (r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+           + '\\blossqt.' + Path(exe_name).stem + '_is1')
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as entry:
+            location, _ = winreg.QueryValueEx(entry, 'InstallLocation')
+        return isinstance(location, str) and Path(location) == folder
+    except OSError:
+        return False
+
+
 def exe_icon(path: Path, size: int):
     """The icon inside an exe, read from the file itself as a QImage - or None.
 

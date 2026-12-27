@@ -4,6 +4,7 @@ buttons to install, start, update or quit it."""
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,8 +38,25 @@ def _label(text: str, size: float, weight=QFont.Normal, role: str = '') -> QLabe
     return label
 
 
+@lru_cache(maxsize=48)
+def catalog_icon(name: str, size: int, ratio: float = 1.0) -> QPixmap:
+    """Bundled suite artwork is available even before the first network check."""
+    pixels = max(1, round(size * ratio))
+    app = BY_NAME.get(name)
+    pixmap = QPixmap()
+    if app is not None:
+        file = Path(__file__).with_name('app_icons') / Path(app.exe_name).with_suffix('.png')
+        pixmap = QPixmap(str(file))
+    if pixmap.isNull():
+        pixmap = placeholder_icon(name, pixels)
+    else:
+        pixmap = pixmap.scaled(pixels, pixels, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    pixmap.setDevicePixelRatio(ratio)
+    return pixmap
+
+
 def placeholder_icon(name: str, size: int) -> QPixmap:
-    """An app not on this PC yet: the suite's tile with its initial, until its own icon is here."""
+    """Last resort for an unknown app or damaged resource."""
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap)
@@ -384,6 +402,7 @@ class AppCard(QFrame):
 
     def _dress(self, button: QPushButton, words: str, mark: str, tip: str = '') -> None:
         """A button's words, or its icon where there is room for only that."""
+        button.setAccessibleName(words)
         if self._tier == ICONS:
             ink = theme.ON_ACCENT if button.property('role') == 'primary' else theme.colors().text
             button.setText('')
@@ -401,23 +420,28 @@ class AppCard(QFrame):
         else:
             self.open_clicked.emit(self.app.name)
 
+    def event(self, event):
+        result = super().event(event)
+        if event.type() == QEvent.DevicePixelRatioChange and getattr(self, '_state', None) is not None:
+            self._show_icon(self._state.exe)
+        return result
+
     def _show_icon(self, exe: Path | None) -> None:
-        """The app's own icon, read from its exe - again whenever the exe is rebuilt or updated."""
+        size, ratio = self.icon.width(), self.devicePixelRatioF()
         try:
-            key = (exe, exe.stat().st_mtime) if exe else None
+            key = (exe, exe.stat().st_mtime_ns) if exe else None
         except OSError:
             key = None
-        if key == self._exe and not self.icon.pixmap().isNull():
+        cache_key = (key, size, ratio)
+        if cache_key == self._exe and not self.icon.pixmap().isNull():
             return
-        self._exe = key
-        ratio = self.devicePixelRatioF()
-        size = self.icon.width()
+        self._exe = cache_key
         image = win32.exe_icon(exe, round(size * ratio)) if key else None
         if image is not None:
             pixmap = QPixmap.fromImage(image)
             pixmap.setDevicePixelRatio(ratio)
         else:
-            pixmap = placeholder_icon(self.app.name, size)
+            pixmap = catalog_icon(self.app.name, size, ratio)
         self.icon.setPixmap(pixmap)
 
     def _more_icon(self) -> None:
@@ -734,7 +758,7 @@ class LauncherWindow(QWidget):
         self._fitting = False
         self._foot = ''
         self._foot_args = ('', '', False, False)
-        self._checking = self._current = False
+        self._checking = self._current = self._incomplete = False
 
         top = self.top = QHBoxLayout()
         top.setSpacing(12)
@@ -906,9 +930,10 @@ class LauncherWindow(QWidget):
         else:
             self.show_page.emit('Hanami')
 
-    def show_checking(self, checking: bool, current: bool) -> None:
+    def show_checking(self, checking: bool, current: bool, incomplete: bool = False) -> None:
         """The footer's own word on looking for updates: under way, or nothing found just now."""
-        if (checking, current) != (self._checking, self._current):
+        if (checking, current, incomplete) != (self._checking, self._current, self._incomplete):
+            self._incomplete = incomplete
             self._checking, self._current = checking, current
             self.show_hanami(*self._foot_args)
 
@@ -932,6 +957,8 @@ class LauncherWindow(QWidget):
             note = f'<a href="hanami" {link}>{plain}</a>'
         elif self._checking:
             plain = note = 'Checking for updates…'
+        elif self._incomplete:
+            note = f'Update check incomplete. <a href="check" {link}>Try again</a>'
         elif self._current:
             plain = note = 'Everything is up to date'
         else:

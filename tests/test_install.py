@@ -338,6 +338,33 @@ class SelfUpdateTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(WORK / 'self', ignore_errors=True)
 
+    def test_self_update_preserves_failed_rollback(self):
+        self._check_recovery(lambda: installer.swap_in(self.staged, self.home))
+
+    def test_app_update_preserves_failed_rollback(self):
+        self._check_recovery(lambda: installer.place(catalog.HANAMI, self.staged, [], home=self.home))
+
+    def _check_recovery(self, action):
+        rename = Path.rename
+
+        def locked(path, dest):
+            if path.name == '_internal' and path.parent == self.home:
+                raise PermissionError('update blocked')
+            if path.name == 'Hanami.exe' and dest.parent == self.home:
+                raise PermissionError('restore blocked')
+            return rename(path, dest)
+
+        with mock.patch.object(Path, 'rename', locked):
+            with self.assertRaisesRegex(releases.ReleaseError, 'recovery-'):
+                action()
+        backup, = self.home.parent.glob('Hanami.recovery-*')
+        installer.clear_leftovers(self.home)
+        self.assertEqual((backup / 'Hanami.exe').read_bytes(), b'MZ old')
+        self.staged = folder(self.staged, {'Hanami.exe': b'MZ new', '_internal/new.dll': b'new'})
+        action()
+        self.assertEqual((backup / 'Hanami.exe').read_bytes(), b'MZ old')
+        self.assertEqual(list(self.home.parent.glob("Hanami.recovery-*")), [backup])
+
     def test_swapped_in_keeping_what_is_not_its_own(self):
         installer.swap_in(self.staged, self.home)
         self.assertEqual((self.home / 'Hanami.exe').read_bytes(), b'MZ new')
