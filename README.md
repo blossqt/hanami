@@ -22,8 +22,8 @@ It doesn't need an administrator.
 For a standalone installation, choose **Download Setup for Windows** at the top of the
 app's release notes. The installer adds a Start menu shortcut and an entry in Windows
 Settings under **Apps > Installed apps**. Close any running copy before installing.
-Existing Hanami users can update directly in Hanami. The ZIP, file list and signed
-manifest are used by the automatic updater.
+Existing Hanami users can update directly in Hanami. Setup contains the same files the
+updater reads. It verifies the signed manifest before staging the download.
 
 Every release carries a `latest.json` naming its file, size and SHA-256, signed
 with that app's release key. Hanami installs a download only if all of these
@@ -193,6 +193,7 @@ over.
 ```
 powershell -ExecutionPolicy Bypass -File build\bootstrap.ps1
 powershell -ExecutionPolicy Bypass -File build\build_app.ps1
+$env:ISCC = (Get-Command ISCC.exe).Source
 powershell -ExecutionPolicy Bypass -File build\release.ps1 --notes "What's new"
 ```
 
@@ -204,20 +205,17 @@ key in `~\.hanami\release\`, and publishes the release on GitHub. The top of
 `~\.hanami\`, `~\.keytap\` and `~\.dropshift\`: installed copies only accept
 releases signed with them.
 
-After each desktop release, build and attach its Windows installer from this repository.
-Use the Hanami build environment, Inno Setup 6.7 and GitHub CLI. Replace Hanami in the
-last argument of both commands with the catalog name to package another app.
+For Hanami, Keytap, Dropshift, Keyglow, Grabbit and Dockline, use Inno Setup 6.7.
+Set ISCC to the absolute path of ISCC.exe if it is not on PATH. The standard release
+script builds one offline Windows installer. It checks an isolated installation
+against the source files, verifies the update reader sees those same bytes, then
+signs the manifest for the EXE. The local ZIP stays on the build machine. Retain
+the signed manifest, signature and range index for automatic updates.
 
-```powershell
-python build/windows_setup.py --compiler ISCC.exe --output dist/setup Hanami
-python build/publish_setup.py --output dist/setup Hanami
-```
-
-The builder verifies the signed manifest and package, unpacks it and tests the installer
-in a temporary directory without launching the app or creating shortcuts. Every installed
-file must match the source. The publisher verifies both GitHub asset digests before
-adding a direct download to the existing notes. It refuses to overwrite an existing asset.
-Keep the signed update files available to older clients.
+The separate windows_setup.py and publish_setup.py tools are for adding an installer
+to a legacy release whose original signed download must remain available. Homework Hub
+has its own single-file update protocol. Never substitute an installer for its running
+application binary.
 
 Tests, none of which show anything on screen or touch a real Hanami (they use
 pipe and instance names of their own):

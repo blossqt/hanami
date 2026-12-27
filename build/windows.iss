@@ -17,6 +17,10 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#Exe}
 Uninstallable=not Portable
+#if Slug == "Grabbit"
+; Grabbit replaces its whole folder and refuses unrelated files.
+UninstallFilesDir={localappdata}\Hanami\Uninstall\Grabbit
+#endif
 UsePreviousAppDir=no
 UsePreviousLanguage=no
 UsePreviousSetupType=no
@@ -26,12 +30,14 @@ OutputDir={#OutDir}
 WizardStyle=modern
 Compression=lzma2/fast
 SolidCompression=no
+ArchiveExtraction=full
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=no
 
 [Files]
-Source: "{#SourceTree}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Archive}"; DestName: "payload.zip"; Flags: dontcopy nocompression
+Source: "{tmp}\package\{#Name}\*"; DestDir: "{app}"; ExternalSize: {#Total}; Flags: external ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{userprograms}\{#Name}"; Filename: "{app}\{#Exe}"; WorkingDir: "{app}"; Check: not Portable
@@ -55,4 +61,11 @@ begin
   if GetPackedVersion(Target, Existing) and StrToVersion('{#Version}.0', Incoming) then
     if ComparePackedVersion(Existing, Incoming) > 0 then
       Result := 'A newer version of {#Name} is installed. Download the latest setup to continue.';
+  if Result <> '' then Exit;
+  try
+    ExtractTemporaryFile('payload.zip');
+    ExtractArchive(ExpandConstant('{tmp}\payload.zip'), ExpandConstant('{tmp}\package'), '', True, nil);
+  except
+    Result := GetExceptionMessage;
+  end;
 end;

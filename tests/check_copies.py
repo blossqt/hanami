@@ -72,6 +72,8 @@ COPIES = {
                                               DOCUMENTS / 'Grabbit' / 'app' / 'grabbit'],
     ROOT / 'app' / 'hanami' / 'ed25519.py': [ROOT / 'build'] + RELEASED_BY_THE_KIT,
     ROOT / 'build' / 'release.py': RELEASED_BY_THE_KIT,
+    ROOT / 'build' / 'setup_payload.py': [p for p in GUARDED_BUILD if p.parent.name != 'HanamiVoice'],
+    ROOT / 'build' / 'windows.iss': [p for p in GUARDED_BUILD if p.parent.name != 'HanamiVoice'],
     ROOT / 'build' / 'release.ps1': RELEASED_BY_THE_KIT,
     ROOT / 'build' / 'leakcheck.py': GUARDED_BUILD,
     ROOT / 'tests' / 'test_leakcheck.py': [root / 'tests' for root in GUARDED],
