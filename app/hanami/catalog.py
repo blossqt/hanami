@@ -32,7 +32,6 @@ class SuiteApp:
     # Only for apps that ask: Grabbit, say, takes any argument for a link to download.
     startup_args: tuple[str, ...] = ()
     # Not offered for installing: shown (its card, its ticks in Settings) only once it is on this PC.
-    # For an app that is of use only to some - Keyglow needs a Drop ALT keyboard (the user, 2026-11-04).
     only_once_installed: bool = False
     # Has an updater of its own, so Hanami leaves a copy it didn't install to that.
     updates_itself: bool = False
@@ -68,10 +67,9 @@ SUITE = (
              'blossqt/homework-hub-releases', 'd7cfd2d285134baa76c7a45512b9d04ccb63601364bbaff1f7898c3eba479b20',
              release_name='HomeworkHub', single_exe=True, self_test=False, startup_args=('--no-window',),
              updates_itself=True),
-    SuiteApp('Keyglow', 'Sets the Drop ALT keyboard’s key and base lighting.', 'Keyglow.exe',
+    SuiteApp('Keyglow', 'Controls lighting on supported keyboards, mice, memory and motherboards.', 'Keyglow.exe',
              _DOCUMENTS / 'Keyglow' / 'dist' / 'Keyglow' / 'Keyglow.exe',
-             'blossqt/keyglow', '90b65151eb455d45d0738241118b34d72d3867e3f22d998cf03458afdd1c3f28',
-             only_once_installed=True),
+             'blossqt/keyglow', '90b65151eb455d45d0738241118b34d72d3867e3f22d998cf03458afdd1c3f28'),
     # Offered for installing since 0.1.80 (the user, 2026-11-16). Built in its repo in Documents (the
     # Craft Anything link to it was removed, 2026-12-03).
     SuiteApp('Dockline', 'A dock with live widgets in place of the Windows taskbar.', 'Dockline.exe',

@@ -775,30 +775,29 @@ class BuiltHereUpdateTests(_Controlled):
         self.assertIsNone(self.controller.settings.installed('Keytap'), 'not recorded as installed by Hanami')
 
 
-class OnlyOnceInstalledTests(_Controlled):
-    """Keyglow is never offered for installing - it needs a Drop ALT (the user, 2026-11-04): Hanami
-    shows its card, and its ticks in Settings, only while it is on this PC."""
+class KeyglowCatalogTests(_Controlled):
+    """Keyglow remains available before installation and after removal."""
 
-    def test_shown_only_while_on_this_pc(self):
+    def test_keyglow_is_always_available(self):
         from unittest import mock
         from hanami.ui.launcher import LauncherWindow
         from hanami.ui.settings import SettingsWindow
-        self.assertTrue(hanami.catalog.BY_NAME['Keyglow'].only_once_installed)
+        self.assertFalse(hanami.catalog.BY_NAME['Keyglow'].only_once_installed)
         here = {'Grabbit': Path(sys.executable)}
         with mock.patch.object(hanami.Settings, 'exe', lambda s, name: here.get(name)):
-            self.assertFalse(self.controller.listed('Keyglow'), 'not offered')
+            self.assertTrue(self.controller.listed('Keyglow'))
             self.assertTrue(self.controller.listed('Keytap'), 'the others are, installed or not')
             self.controller.window = LauncherWindow()
             self.controller._update_window()
             cards = self.controller.window.cards
-            self.assertTrue(cards['Keyglow'].isHidden())
+            self.assertFalse(cards['Keyglow'].isHidden())
             self.assertFalse(cards['Homework Hub'].isHidden())
             grid = self.controller.window.grid
             self.assertEqual(grid.getItemPosition(grid.indexOf(cards['Homework Hub']))[:2], (1, 1))
             window = SettingsWindow([], False, (True, True, False),
                                     apps=[a.name for a in hanami.catalog.SUITE if self.controller.listed(a.name)])
-            self.assertNotIn('Keyglow', window.start_with)
-            self.assertNotIn('Keyglow', window.panel_app_checks)
+            self.assertIn('Keyglow', window.start_with)
+            self.assertIn('Keyglow', window.panel_app_checks)
             self.assertIn('Keytap', window.start_with)
             window.close()
 
@@ -807,6 +806,9 @@ class OnlyOnceInstalledTests(_Controlled):
             self.controller._update_window()
             self.assertFalse(cards['Keyglow'].isHidden())
             self.assertEqual(grid.getItemPosition(grid.indexOf(cards['Keyglow']))[:2], (2, 0))
+            del here['Keyglow']
+            self.controller._update_window()
+            self.assertFalse(cards['Keyglow'].isHidden())
         self.controller.window.close()
 
 

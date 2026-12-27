@@ -1,14 +1,13 @@
 # Hanami
 
 The suite's launcher and installer, and the one tray icon its apps share:
-Keytap, Dropshift, Grabbit and Homework Hub. The name (花見) is Japanese for
+Keytap, Dropshift, Grabbit, Homework Hub, Keyglow and Dockline. The name (花見) is Japanese for
 cherry-blossom viewing.
 
 ## Getting started
 
-Download `Hanami-<version>-win64.zip` from the
-[latest release](https://github.com/blossqt/hanami/releases/latest), unzip it
-somewhere of your own, and run `Hanami.exe`. Its window lists every suite app:
+Download [Hanami Setup for Windows](https://github.com/blossqt/hanami/releases/latest/download/Hanami-Setup.exe)
+and run it. Open Hanami from the Start menu. Its window lists every suite app:
 click **Install** on the ones you want. On its first start Hanami adds itself
 to the Start menu.
 
@@ -17,6 +16,14 @@ to the Start menu.
 Hanami installs each app from its newest GitHub release into a folder of its
 own under `%LOCALAPPDATA%\Programs`, adds it to the Start menu, and starts it.
 It doesn't need an administrator.
+
+### Windows installers
+
+For a standalone installation, choose **Download Setup for Windows** at the top of the
+app's release notes. The installer adds a Start menu shortcut and an entry in Windows
+Settings under **Apps > Installed apps**. Close any running copy before installing.
+Existing Hanami users can update directly in Hanami. The ZIP, file list and signed
+manifest are used by the automatic updater.
 
 Every release carries a `latest.json` naming its file, size and SHA-256, signed
 with that app's release key. Hanami installs a download only if all of these
@@ -196,6 +203,21 @@ key in `~\.hanami\release\`, and publishes the release on GitHub. The top of
 `build\release.py` describes each step. **Back up the keys** in
 `~\.hanami\`, `~\.keytap\` and `~\.dropshift\`: installed copies only accept
 releases signed with them.
+
+After each desktop release, build and attach its Windows installer from this repository.
+Use the Hanami build environment, Inno Setup 6.7 and GitHub CLI. Replace Hanami in the
+last argument of both commands with the catalog name to package another app.
+
+```powershell
+python build/windows_setup.py --compiler ISCC.exe --output dist/setup Hanami
+python build/publish_setup.py --output dist/setup Hanami
+```
+
+The builder verifies the signed manifest and package, unpacks it and tests the installer
+in a temporary directory without launching the app or creating shortcuts. Every installed
+file must match the source. The publisher verifies both GitHub asset digests before
+adding a direct download to the existing notes. It refuses to overwrite an existing asset.
+Keep the signed update files available to older clients.
 
 Tests, none of which show anything on screen or touch a real Hanami (they use
 pipe and instance names of their own):
