@@ -996,6 +996,30 @@ class MotionTests(unittest.TestCase):
                         self.assertEqual(value(), before)
                         self.assertFalse(wheel.isAccepted(), 'the page must be allowed to scroll')
 
+    def test_the_wheel_leaves_values_alone_on_any_page_that_scrolls(self):
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtWidgets import QScrollArea, QSpinBox
+        if not isinstance(app.style(), suitetheme.SuiteStyle):
+            suitetheme.install(app)
+        for tall, changes in ((2000, False), (40, True)):      # with nothing to scroll, the wheel is the control's
+            with self.subTest(tall=tall):
+                area = QScrollArea()
+                self.addCleanup(area.close)
+                page = QWidget()
+                page.setFixedSize(150, tall)
+                number = QSpinBox(page)
+                number.setValue(10)
+                area.setWidget(page)
+                area.resize(200, 200)
+                area.show()
+                app.processEvents()
+                number.setFocus()
+                wheel = QWheelEvent(QPointF(5, 5), QPointF(number.mapToGlobal(QPoint(5, 5))), QPoint(), QPoint(0, 120),
+                                    Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+                QApplication.sendEvent(number, wheel)
+                self.assertEqual(number.value() != 10, changes)
+
     def test_the_wheel_glides(self):
         from PySide6.QtCore import QPointF
         from PySide6.QtGui import QWheelEvent

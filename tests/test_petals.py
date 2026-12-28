@@ -167,6 +167,8 @@ class PetalsTest(unittest.TestCase):
                 self.assertEqual(images[0], images[1], (ratio, opacity))
 
     def test_only_opaque_cards_can_hide_a_repaint(self):
+        self.window.library()                   # the cards are on this page
+        QApplication.processEvents()
         self.window.morph.finish()
         card = next(c for c in self.window.cards.values() if c.isVisible())
         petal = self._one_petal(card.mapTo(self.window, card.rect().center()))
