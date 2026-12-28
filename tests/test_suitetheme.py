@@ -860,10 +860,25 @@ class ScreenLooksTests(unittest.TestCase):
         self.assertEqual(self.shots, [], 'nothing of it is drawn from the screen again')
         self.assertIsNone(window._suite_shot, 'so that one shot, 5 MB of a large window, is not kept')
         window.hide()
-        window.show()                                       # as after it was minimised, too
+        window.show()
         self.assertEqual(len(self.grabs), 2, 'opened again, what is behind it now')
         self.assertIsNotNone(window._suite_bridge)
         self.assertEqual(self.shots, [])
+
+    def test_a_window_back_from_the_taskbar_is_not_in_its_own_glass(self):
+        """Restored, it is on screen before Qt hears of it: its glass was a blur of itself for over a second."""
+        from PySide6.QtGui import QShowEvent
+
+        class Restored(QShowEvent):
+            def spontaneous(self):
+                return True
+        window = self._open(Qt.Window)
+        suitetheme._let_go(window)                          # as it was minimised
+        with mock.patch.object(suitetheme, '_apply_glass') as glass:
+            suitetheme._frosting_filter.eventFilter(window, Restored())
+            glass.assert_called_once_with(window)
+        self.assertEqual(len(self.grabs), 1, 'the screen is left alone')
+        self.assertIsNone(window._suite_bridge)
 
     def test_a_pop_up_goes_on_looking(self):
         window = self._open(Qt.FramelessWindowHint | Qt.Tool)
@@ -1529,6 +1544,24 @@ class IconTests(unittest.TestCase):
 
 
 class PlaceTests(unittest.TestCase):
+    def test_a_title_bar_out_of_reach_is_brought_back(self):
+        window = QWidget()
+        self.addCleanup(window.close)
+        window.resize(300, 200)
+        window.show()
+        room = window.screen().availableGeometry()
+        for left, top, wanted in ((100, room.top() - 87, (100, room.top())),            # above the screen
+                                  (100, room.top() - 4, (100, room.top() - 4)),         # as Windows' own snapping has it
+                                  (room.right() - 100, room.bottom() - 40, None),       # most of it off, the bar in sight
+                                  (room.right() + 50, 60, (room.right() + 1 - window.frameGeometry().width(), room.top()))):
+            window.move(left, top)
+            suitetheme._keep_in_reach(window)
+            self.assertEqual(window.frameGeometry().topLeft().toTuple(), wanted or (left, top))
+        window.move(100, room.top() - 87)
+        window.showMinimized()
+        suitetheme._keep_in_reach(window)
+        self.assertEqual(window.pos().y(), room.top() - 87, 'let be while it is minimised')
+
     def test_offscreen_windows_keep_no_place(self):
         self.assertIsNone(suitetheme._place_name(QWidget()))      # tests never write the person's registry
 
@@ -1568,6 +1601,39 @@ class RestTests(unittest.TestCase):
             self.assertFalse(theme._rest_tick(app, 2110.0))
             self.assertTrue(theme._rest_tick(app, 2141.0))
             self.assertEqual(give.call_count, 3)
+
+
+class RestyledFontTests(unittest.TestCase):
+    def test_words_keep_their_size_when_styled_again(self):
+        """Two seconds after each start all words shrank from the window's 10 pt to the app's 9 (2026-12-28)."""
+        window = QWidget()
+        self.addCleanup(window.close)
+        own, large = suitetheme.font(app.font().pointSizeF() + 1), suitetheme.font(app.font().pointSizeF() + 6)
+        window.setFont(own)
+        card = QFrame(window)
+        rows = QVBoxLayout(card)
+        parts = [QPushButton('Browse apps'), QPushButton('All apps'), QLabel('Pinned'), QCheckBox('Start'), QLabel('Title')]
+        for part in parts:
+            rows.addWidget(part)
+        parts[0].setProperty('role', 'primary')
+        parts[4].setFont(large)
+        color = ['red']
+        suitetheme.restyle(window, lambda: 'QLabel { color: %s; } QPushButton[role="primary"] { font-weight: 600; }' % color[0])
+        window.show()
+        app.processEvents()
+
+        def fonts():
+            return [(part.font().families(), part.font().pointSizeF(), part.font().weight()) for part in (card, *parts)]
+        shown = fonts()
+        self.assertEqual([size for _, size, _ in shown], [own.pointSizeF()] * 5 + [large.pointSizeF()])
+        self.assertEqual(shown[1][2], QFont.DemiBold)
+        for color[0] in ('blue', 'green', 'green'):
+            suitetheme._restyle_now(window)
+            app.processEvents()
+            self.assertEqual(fonts(), shown)
+        parts[0].setProperty('role', None)              # no longer the main one: no longer bold
+        suitetheme._restyle_now(window)
+        self.assertEqual(parts[0].font().weight(), QFont.Normal)
 
 
 class PictureTile(QPushButton):
