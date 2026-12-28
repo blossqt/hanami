@@ -8,6 +8,7 @@ ukon-petals.bloom the petals of a drop: a clip for each shape and colour, a fram
 import json, multiprocessing, struct, sys, zlib
 from pathlib import Path
 import numpy as np
+import changes
 from flowers import DUSK, INK, ease, wave
 from petalwork import Scene, arch, branch, calyx, leafbud, petal, rot, sprig, stamens, tube
 
@@ -131,6 +132,7 @@ def main():
     with multiprocessing.Pool() as pool:
         write(out / 'ukon-menu.bloom', MENU, 10, [('loop', 60)],
               pool.map(job, [('menu', (i / 60,)) for i in range(60)], 2), middle=MIDDLE)
+        changes.add(out / 'ukon-menu.bloom')        # it also lies behind the settings windows, by suitebloom.py
         steps = [(i / (OPENING - 1), 0., 0.) for i in range(OPENING)]
         steps += [(1., float(ease((i + 1) / AGEING)), 0.) for i in range(AGEING)]
         steps += [(1., 1., i / LOOP) for i in range(LOOP)]

@@ -26,7 +26,8 @@ class Member:
 
 
 class TrayHost(QObject):
-    changed = Signal()
+    changed = Signal()                      # an app joined, was replaced, or left
+    menu_changed = Signal()                 # only the submenu changed
     notified = Signal(str, str, str)         # app, title, body
 
     def __init__(self, parent=None):
@@ -101,9 +102,13 @@ class TrayHost(QObject):
             return
         if kind == 'menu':
             items = message.get('items')
-            member.items = [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+            items = [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
             member.tooltip = str(message.get('tooltip') or member.name)[:300]
-            self.changed.emit()
+            # Grabbit reports its current speed here. Hanami's own tooltip
+            # lists app names, so a new speed needs no menu or card refresh.
+            if items != member.items:
+                member.items = items
+                self.menu_changed.emit()
         elif kind == 'notify':
             self.notified.emit(member.name, str(message.get('title') or '')[:200],
                                str(message.get('body') or '')[:500])

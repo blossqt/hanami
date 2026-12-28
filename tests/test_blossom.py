@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+import weakref
 from pathlib import Path
 
 WORK = Path(tempfile.mkdtemp(prefix='hanami-blossom-'))
@@ -32,6 +33,39 @@ def run(ms):
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
     loop.exec()
+
+
+class SourceTest(unittest.TestCase):
+    def test_open_windows_share_only_the_packed_art(self):
+        first = suitebloom.QWidget()
+        second = suitebloom.QWidget()
+        launcher = suitebloom.Blossom(first, theme.BLOSSOM, bed=False)
+        settings = suitebloom.Blossom(second, theme.BLOSSOM, bed=False)
+        self.assertIs(launcher.drawings, settings.drawings)
+        launcher.step()
+        self.assertEqual(settings.at, 0)
+        self.assertIsNot(launcher._regions, settings._regions)
+
+    def test_replaced_or_unused_art_does_not_stay_cached(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / 'copy.bloom'
+            file.write_bytes(Path(theme.BLOSSOM).read_bytes())
+            source = suitebloom._drawings(str(file))
+            self.assertIs(source, suitebloom._drawings(str(file)))
+            file.write_bytes(b'bad file')
+            with self.assertRaises(ValueError):
+                suitebloom._drawings(str(file))
+            old = weakref.ref(source)
+            del source
+            self.assertIsNone(old())
+
+    def test_changes_join_adjacent_tiles_and_clip_the_bottom_right_corner(self):
+        source = suitebloom._Drawings.__new__(suitebloom._Drawings)
+        source.width, source.height, source._tile = 54, 20, 16
+        source._squares = bytes([0, 0b11001011])
+        self.assertEqual(source.changes(0), [])
+        boxes = [rect.getRect() for rect in source.changes(1)]
+        self.assertEqual(boxes, [(0, 0, 32, 16), (48, 0, 6, 16), (32, 16, 22, 4)])
 
 
 class BlossomTest(unittest.TestCase):

@@ -7,6 +7,7 @@ Glass itself needs a real window on Windows 11, so here it is off - as it is
 in every offscreen test - and the animations run without it.
 """
 
+import itertools
 import os
 import shutil
 import sys
@@ -24,9 +25,9 @@ for name in ('SUITE_LOOK', 'SUITE_MODE', 'SUITE_MOTION'):
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from PySide6.QtCore import QEventLoop, QPoint, QRect, QRectF, QSize, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPixmap, QScreen  # noqa: E402
-from PySide6.QtWidgets import (QApplication, QCheckBox, QLineEdit, QPushButton, QStyle, QToolButton,  # noqa: E402
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QImage, QPainter, QPixmap, QScreen  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QLabel, QLineEdit, QPushButton, QStyle,  # noqa: E402
+                               QToolButton, QVBoxLayout, QWidget)
 
 app = QApplication.instance() or QApplication([])
 
@@ -801,6 +802,81 @@ class RimTests(unittest.TestCase):
         self.assertFalse(suitetheme._screen_glass(window), 'no glass, nothing taken from the screen')
 
 
+class ScreenLooksTests(unittest.TestCase):
+    """How often a window looks at the screen: a framed one once, as it opens (_bridge) - Windows'
+    Acrylic is its glass, and what later looks made was shown by nothing, at 7% of a processor
+    core over a wallpaper that moves (2026-12-27). A pop-up, whose glass is the screen, goes on."""
+
+    windows: list = []
+
+    def setUp(self):
+        self.shots, self.grabs = [], []
+        looks = itertools.count()
+
+        def shot(rect):                                     # a screen that is never the same twice
+            self.shots.append(rect)
+            image = QImage(rect.width(), rect.height(), QImage.Format_RGB32)
+            image.fill(QColor('#ffffff' if next(looks) % 2 else '#101010'))
+            return image
+
+        def grab(screen, window, x, y, width, height):
+            self.grabs.append(QRect(x, y, width, height))
+            pixmap = QPixmap(width, height)
+            pixmap.fill(QColor('#ff0000'))
+            return pixmap
+        for patch in (mock.patch.object(suitetheme, 'glass_on', lambda: True),
+                      mock.patch.object(suitetheme, '_screen_image', shot),
+                      mock.patch.object(suitetheme, '_drag_images', lambda native: []),
+                      mock.patch.object(suitetheme, '_logical_window', lambda *a: None),
+                      mock.patch.object(suitetheme, '_button_down', lambda: False),
+                      mock.patch.object(suitetheme, '_apply_glass', lambda window: None),
+                      mock.patch.object(suitetheme, '_WATCH_MS', 60),
+                      mock.patch.object(suitetheme, '_SETTLE', 0.1),
+                      mock.patch.object(QScreen, 'grabWindow', grab)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _open(self, flags):
+        window = QWidget(None, flags)
+        self.windows.append(window)     # kept, as the apps keep theirs: one let go of while its glass still
+        self.addCleanup(window.close)   # fades (_keep) can take the process with it
+        window.setGeometry(200, 150, 300, 200)
+        suitetheme.frost(window, fade=False)
+        window.show()
+        return window
+
+    def test_a_framed_window_looks_once_as_it_opens(self):
+        window = self._open(Qt.Window)
+        self.assertEqual(len(self.grabs), 1)
+        self.assertIsNotNone(window._suite_bridge, 'the glass it opens over is made from it')
+        _wait(500)
+        self.assertEqual(self.shots, [], 'not at what is around it, still')
+        window.move(230, 170)
+        window.resize(340, 230)
+        _wait(300)
+        self.assertEqual(self.shots, [], 'nor as it moves and changes size')
+        suitetheme._refrost_all()                           # as when the look, or light and dark, change
+        _wait(300)
+        self.assertEqual(self.shots, [], 'nothing of it is drawn from the screen again')
+        self.assertIsNone(window._suite_shot, 'so that one shot, 5 MB of a large window, is not kept')
+        window.hide()
+        window.show()                                       # as after it was minimised, too
+        self.assertEqual(len(self.grabs), 2, 'opened again, what is behind it now')
+        self.assertIsNotNone(window._suite_bridge)
+        self.assertEqual(self.shots, [])
+
+    def test_a_pop_up_goes_on_looking(self):
+        window = self._open(Qt.FramelessWindowHint | Qt.Tool)
+        self.assertEqual(len(self.grabs), 1)
+        _wait(500)
+        self.assertGreater(len(self.shots), 1, 'what is around it changes')
+        self.assertIsNotNone(window._suite_shot, 'its glass')
+        before = len(self.shots)
+        window.move(230, 170)
+        _wait(200)
+        self.assertGreater(len(self.shots), before, 'and as it moves')
+
+
 class SmoothResizeTests(unittest.TestCase):
     def test_a_stack_of_pages_answers_for_its_page_in_sight_only(self):
         pages = suitetheme.Pages()
@@ -1492,6 +1568,129 @@ class RestTests(unittest.TestCase):
             self.assertFalse(theme._rest_tick(app, 2110.0))
             self.assertTrue(theme._rest_tick(app, 2141.0))
             self.assertEqual(give.call_count, 3)
+
+
+class PictureTile(QPushButton):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.icon = self.menu = self.text = QLabel('part', self)
+
+
+class KeptDrawingTests(unittest.TestCase):
+    """Words laid out once and buttons and cards drawn from kept pictures (draw_text, _paint_once): what they
+    come to is what Qt draws, pixel for pixel, as the flower under a window has them drawn ten times a second."""
+
+    def test_words_are_drawn_as_qt_draws_them(self):
+        fonts = [suitetheme.font(size, weight) for size in (9, 9.75, 13) for weight in (QFont.Normal, QFont.DemiBold)]
+        texts = ('Chosen folder', 'Chosen folder ', 'A longer line that has to wrap somewhere, twice maybe', 'one\ntwo is longer\n3',
+                 '', 'R&D && more', '\u05e9\u05dc\u05d5\u05dd world', 'tab\there', 'file \U0001f338.pdf')
+        ways = [int(across | down) | int(more) for across in (Qt.AlignLeft, Qt.AlignHCenter, Qt.AlignRight)
+                for down in (Qt.AlignTop, Qt.AlignVCenter, Qt.AlignBottom)
+                for more in (0, Qt.TextWordWrap, Qt.TextSingleLine, Qt.TextShowMnemonic)]
+        suitetheme._laid.clear()
+        for font, text, flags in itertools.product(fonts, texts, ways):
+            for room, ratio in ((QRectF(3.4, 2.3, 120, 17.4), 1.25), (QRectF(0, 0, 200, 60), 1)):
+                drawn = []
+                for draw in (QPainter.drawText, suitetheme.draw_text, suitetheme.draw_text):      # laid out, then kept
+                    image = QImage(int(230 * ratio), int(80 * ratio), QImage.Format_ARGB32_Premultiplied)
+                    image.setDevicePixelRatio(ratio)
+                    image.fill(QColor(30, 40, 50, 120))
+                    painter = QPainter(image)
+                    painter.setFont(font)
+                    painter.setPen(QColor(240, 230, 220, 210))
+                    draw(painter, room, flags, text)
+                    painter.end()
+                    drawn.append(image)
+                self.assertTrue(drawn[0] == drawn[1] == drawn[2], (text, hex(flags), font.pointSizeF(), ratio))
+        self.assertTrue(any(kept[0] is not None for kept in suitetheme._laid.values()), 'some are kept')
+
+    SHEET = ('QFrame#card { background: rgba(255, 255, 255, 40); border: 1px solid rgba(0, 0, 0, 60); border-radius: %dpx; }'
+             ' QPushButton { background: rgba(255, 209, 220, 90); border-radius: %dpx; }')
+
+    def _window(self, bend=0):
+        window = QWidget()
+        window.setStyleSheet(self.SHEET % (bend, bend // 2))
+        card = QFrame(window)
+        card.setObjectName('card')
+        card.setGeometry(11, 13, 300, 160)
+        rows = QVBoxLayout(card)
+        button, box = QPushButton('Open the folder'), QCheckBox('Start with Windows')
+        rows.addWidget(button)
+        rows.addWidget(box)
+        art = QPixmap(16, 16)                       # brought to size as it is drawn, beside words in the middle
+        art.fill(Qt.transparent)
+        painter = QPainter(art)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setBrush(QColor('#a61e4d'))
+        painter.drawEllipse(2, 3, 12, 10)
+        painter.end()
+        marked = QPushButton(QIcon(art), 'Add website')
+        rows.addWidget(marked)
+        window._style = suitetheme.SuiteStyle()
+        for part in (window, card, button, box, marked):
+            part.setStyle(window._style)
+        window.resize(330, 200)
+        suitetheme._animate_parts(window)
+        window.show()
+        app.processEvents()                         # nothing is painted before
+        return window, card, button, box
+
+    def test_a_button_with_a_part_named_as_one_of_qts_methods(self):
+        """Hanami's home tiles keep their picture as self.icon: calling that ended the app (2026-12-28)."""
+        window, _card, _button, _box = self._window()
+        self.addCleanup(window.close)
+        tile = PictureTile(window)
+        tile.setGeometry(20, 176, 80, 20)
+        tile.setStyle(window._style)
+        suitetheme._animate_parts(window)
+        tile.show()
+        self.assertIn(tile, self._painted_like_its_style(window, 'tile'), 'kept, as any button')
+
+    def _painted_like_its_style(self, window, what):
+        """Painted often enough to be kept, then the same picture with nothing kept."""
+        for part in (window, *window.findChildren(QWidget)):
+            if hasattr(part, suitetheme._ONCE):
+                delattr(part, suitetheme._ONCE)
+        with mock.patch.object(suitetheme, '_ONCE_AFTER', (1, -1)), mock.patch.object(suitetheme, '_ONCE_EVERY', -1):
+            for _ in range(3):
+                window.repaint()
+            kept = window.backingStore().paintDevice().copy()
+            made = [part for part in window.findChildren(QWidget) if getattr(part, suitetheme._ONCE, [None] * 4)[3]]
+        with mock.patch.object(suitetheme, '_draw_once', lambda *a: ()):
+            for part in window.findChildren(QWidget):
+                if hasattr(part, suitetheme._ONCE):
+                    delattr(part, suitetheme._ONCE)
+            window.repaint()
+            window.repaint()
+            self.assertEqual(kept, window.backingStore().paintDevice().copy(), what)
+        return made
+
+    def test_a_button_a_box_and_a_card_look_as_their_style_draws_them(self):
+        window, card, button, box = self._window()
+        self.addCleanup(window.hide)
+        made = self._painted_like_its_style(window, 'at rest')
+        self.assertIn(card, made)
+        self.assertIn(button, made)
+        self.assertGreater(len(made), 2, 'the button with an icon too')
+        window.setStyleSheet(self.SHEET % (14, 8))      # (at 100% Qt's round corners go over some pixels twice: not kept)
+        self._painted_like_its_style(window, 'round')
+        for what, change in (('other words', lambda: button.setText('Other words')), ('pressed', lambda: button.setDown(True)),
+                             ('disabled', lambda: button.setEnabled(False)), ('ticked', lambda: box.setChecked(True)),
+                             ('another size', lambda: card.resize(257, 131)), ('another place', lambda: card.move(20, 9)),
+                             ('another sheet', lambda: window.setStyleSheet('QFrame#card { background: #806040; }'))):
+            change()
+            app.processEvents()
+            self._painted_like_its_style(window, what)
+
+    def test_what_draws_nothing_or_fails_is_left_to_its_style(self):
+        window, card, *_ = self._window()
+        self.addCleanup(window.hide)
+        window.setStyleSheet('')                                    # a frame with nothing to draw
+        self._painted_like_its_style(window, 'bare')
+        with mock.patch.object(suitetheme, '_Paper', side_effect=ValueError), mock.patch('traceback.print_exc') as told:
+            window.setStyleSheet('QFrame#card { background: #806040; }')
+            self._painted_like_its_style(window, 'failing')
+            self.assertTrue(told.called)
 
 
 if __name__ == '__main__':
