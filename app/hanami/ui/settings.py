@@ -85,6 +85,7 @@ class SettingsWindow(QWidget):
             self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.95, 0.62))
             theme.closes_on_escape(self)
         frame = suitesettings.SettingsFrame(self, icons.render_app_icon(28))
+        theme.restyle(self, lambda: suitesettings.style() + theme.glass_buttons())
         self.nav, self.pages = frame.nav, frame.pages
         if embedded:
             self.layout().setContentsMargins(0, 0, 0, 0)

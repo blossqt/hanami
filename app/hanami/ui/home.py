@@ -44,8 +44,7 @@ class Tile(QPushButton):
         words = ('Working…' if state.busy else 'Starting…' if state.starting else
                  'View app' if not state.exe else 'Running' if state.running else 'Start')
         self.status.setText(('●  ' if words == 'Running' else '') + words)
-        self.status.setStyleSheet('color: ' + (('#89dcb2' if theme.is_dark() else '#216e4d')
-                                  if words == 'Running' else theme.colors().dim.name()))
+        self.status.setStyleSheet('color: ' + (theme.running_ink() if words == 'Running' else theme.css(theme.soft_text())))
         self.setAccessibleDescription(words)
         self.setToolTip(self.name + '  ·  ' + words)
 

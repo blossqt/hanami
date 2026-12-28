@@ -152,7 +152,7 @@ class AppManager(QWidget):
         for row in range(self.apps.count()):
             item = self.apps.item(row)
             item.setIcon(suiteicons.icon(marks.get(item.text(), 'grid'), theme.colors().dim, 16))
-        return ui.style() + 'QWidget#settings { background: transparent; } QFrame#sidebar QListWidget { background: transparent; border: none; }'
+        return ui.style() + theme.glass_buttons() + 'QWidget#settings { background: transparent; } QFrame#sidebar QListWidget { background: transparent; border: none; }'
 
     @property
     def name(self):
