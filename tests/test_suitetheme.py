@@ -1691,6 +1691,12 @@ class KeptDrawingTests(unittest.TestCase):
         window.setStyleSheet('QPushButton { background: rgba(255, 209, 220, 90); font-weight: 600; }')
         self.assertIn(button, self._painted_like_its_style(window, 'bold'))
 
+    def test_a_button_of_words_alone_is_kept_too(self):
+        window, _card, button, _box = self._window()
+        self.addCleanup(window.hide)
+        window.setStyleSheet('QPushButton { background: transparent; border: none; }')
+        self.assertIn(button, self._painted_like_its_style(window, 'words alone'))
+
     def test_a_card_scrolled_out_of_its_window(self):
         window, card, *_ = self._window()
         self.addCleanup(window.hide)
