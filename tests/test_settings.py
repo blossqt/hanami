@@ -52,6 +52,94 @@ hanami.voice.run_helper = lambda action, exe=None: hanami.voice.NOT_STARTED
 hanami.voice.rename_cable = lambda exe=None: hanami.voice.NOT_STARTED
 
 
+class StartupWorkTests(unittest.TestCase):
+    """The launcher's startup decisions, without a real tray, process scan or app launch."""
+
+    def setUp(self):
+        from unittest import mock
+        from PySide6.QtCore import QObject
+        from hanami.host import TrayHost
+        self.c = hanami.Controller.__new__(hanami.Controller)
+        QObject.__init__(self.c)
+        self.c._running, self.c._starting = set(), {}
+        self.c._update_window = mock.Mock()
+        self.c._update_sound = mock.Mock()
+        self.c._refresh_soon = mock.Mock()
+        self.c.window = None
+        self.c.host = TrayHost.__new__(TrayHost)
+        QObject.__init__(self.c.host)
+        self.c.host.members, self.c.host._names = {}, {}
+        self.c.settings = mock.Mock(start_with=['Grabbit', 'Keytap'])
+        self.c.settings.exe.return_value = Path(sys.executable)
+
+    def test_sign_in_scans_once_and_skips_what_runs(self):
+        from unittest import mock
+        c = self.c
+        c.settings.start_with += ['Dockline']
+        c.host.members['Dockline'] = object()
+        c.open_app = mock.Mock()
+        with mock.patch.object(hanami.win32, 'running_programs', return_value=set()) as scan, \
+                mock.patch.object(hanami.QTimer, 'singleShot') as schedule:
+            c._startup_apps(startup=True, restarted=False)
+            schedule.assert_called_once_with(0, c._start_chosen)
+            scan.assert_not_called()
+            schedule.call_args.args[1]()
+            scan.assert_called_once_with()
+        self.assertEqual(c.open_app.call_args_list,
+                         [mock.call('Grabbit', startup=True), mock.call('Keytap', startup=True)])
+
+    def test_manual_open_waits_and_update_restarts_only_refresh(self):
+        from unittest import mock
+        for startup, restarted in ((False, False), (True, True), (False, True)):
+            with self.subTest(startup=startup, restarted=restarted), mock.patch.object(hanami, 'DEV', False), \
+                    mock.patch.object(hanami.QTimer, 'singleShot') as schedule, \
+                    mock.patch.object(self.c, '_refresh') as refresh:
+                self.c._startup_apps(startup, restarted)
+                refresh.assert_called_once_with()
+                if restarted:
+                    schedule.assert_not_called()
+                else:
+                    schedule.assert_called_once_with(2500, self.c._start_chosen)
+        self.c.settings.start_with = []             # none chosen: at sign-in it still looks at what runs
+        for startup in (False, True):
+            with mock.patch.object(hanami, 'DEV', False), mock.patch.object(self.c, '_refresh') as refresh, \
+                    mock.patch.object(hanami.QTimer, 'singleShot') as schedule:
+                self.c._startup_apps(startup, False)
+                for call in schedule.call_args_list:
+                    call.args[1]()
+                refresh.assert_called_once_with()
+
+    def test_each_launch_and_quit_is_looked_at_a_moment_later(self):
+        # Not together at the first one's moment: an app quit 1.4 s after another opened has not gone yet.
+        from unittest import mock
+        c = self.c
+        with mock.patch.object(hanami, 'QProcess') as process, \
+                mock.patch.object(hanami.QTimer, 'singleShot') as schedule:
+            process.return_value.startDetached.return_value = True
+            c.open_app('Grabbit')
+            c.quit_app('Keytap')
+        self.assertEqual([call.args[0] for call in schedule.call_args_list].count(1500), 2)
+
+    def test_speeds_only_update_the_tooltip_and_items_only_update_the_menu(self):
+        from unittest import mock
+        host = self.c.host
+        socket = object()
+        changed, menu = mock.Mock(), mock.Mock()
+        host.changed.connect(changed)
+        host.menu_changed.connect(menu)
+        host._handle(socket, {'t': 'hello', 'app': 'Grabbit'})
+        changed.assert_called_once_with()
+        for speed in range(60):
+            host._handle(socket, {'t': 'menu', 'items': [{'id': 'pause', 'text': 'Pause'}],
+                                  'tooltip': f'Grabbit {speed} MB/s'})
+        menu.assert_called_once_with()
+        self.assertEqual(host.members['Grabbit'].tooltip, 'Grabbit 59 MB/s')
+        host._handle(socket, {'t': 'menu', 'items': [{'id': 'resume', 'text': 'Resume'}]})
+        host._handle(socket, {'t': 'menu', 'items': []})
+        self.assertEqual(menu.call_count, 3)
+        changed.assert_called_once_with()
+
+
 class StartWithTests(unittest.TestCase):
     def test_the_apps_can_be_chosen_whether_or_not_hanami_starts_at_sign_in(self):
         window = SettingsWindow(['Keytap'], False, (True, True, False))
@@ -2200,6 +2288,9 @@ class WindowThreadTests(_Controlled):
         host, menu = self.controller.host, self.controller._menu
         host.members['Grabbit'] = Member('Grabbit', 1, QIcon(), None, [{'id': 'quit', 'text': 'Quit'}], 'Grabbit')
         host.changed.emit()
+        # Deliver the new controller's pending edge-tab activation first. With a
+        # previous tab active, Qt otherwise dismisses this popup as it opens.
+        qt.processEvents()
         made = []
         real_clear = menu.clear
         menu.clear = lambda: (made.append(1), real_clear())
@@ -2222,6 +2313,43 @@ class WindowThreadTests(_Controlled):
         finally:
             menu.clear = real_clear
             del host.members['Grabbit']
+
+    def test_an_apps_menu_as_it_sends_it(self):
+        # Through the link: only what the tray menu shows makes it again, no message touches the
+        # cards, and an app that comes back with the same menu has it.
+        from unittest import mock
+        from PySide6.QtCore import QPoint
+        controller = self.controller
+        host, menu, first, again = controller.host, controller._menu, object(), mock.Mock()
+        items = [{'id': 'pause', 'text': 'Pause all', 'checkable': True, 'checked': False}]
+
+        def shown():
+            return [[(i.text(), i.isChecked()) for i in a.menu().actions()] for a in menu.actions() if a.text() == 'Grabbit']
+        host._handle(first, {'t': 'hello', 'app': 'Grabbit'})
+        host._handle(first, {'t': 'menu', 'items': []})
+        self.assertEqual(shown(), [[]], 'listed, with nothing in it yet')
+        self.assertTrue(controller.card_state('Grabbit').in_tray)
+        with mock.patch.object(controller, '_update_window') as cards:
+            host._handle(first, {'t': 'menu', 'items': items, 'tooltip': 'Grabbit'})
+            self.assertEqual(shown(), [[('Pause all', False)]])
+            qt.processEvents()
+            menu.popup(QPoint(300, 300))
+            qt.processEvents()
+            self.assertTrue(menu.isVisible())
+            host._handle(first, {'t': 'menu', 'items': [dict(items[0], checked=True)], 'tooltip': '3 MB/s'})
+            self.assertEqual(shown(), [[('Pause all', False)]], 'left be while it is open')
+            menu.hide()
+            self._spin(0.1)
+            self.assertEqual(shown(), [[('Pause all', True)]], 'and made again once closed')
+            self.assertEqual(host.members['Grabbit'].tooltip, '3 MB/s')
+            cards.assert_not_called()
+        host._names[again] = 'Grabbit'
+        host.members['Grabbit'].socket = again                      # the same app, joining again
+        host._handle(again, {'t': 'hello', 'app': 'Grabbit'})
+        self.assertEqual(shown(), [[]])
+        host._handle(again, {'t': 'menu', 'items': [dict(items[0], checked=True)]})
+        self.assertEqual(shown(), [[('Pause all', True)]])
+        host.members.clear()
 
     def test_the_hotkey_cleared_with_its_clear_button(self):
         from PySide6.QtGui import QKeySequence

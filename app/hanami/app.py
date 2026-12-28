@@ -609,6 +609,7 @@ class Controller(QObject):
         self.settings = Settings()
         self.host = TrayHost(self)
         self.host.changed.connect(self._changed)
+        self.host.menu_changed.connect(self._update_tray)
         self.host.notified.connect(self._notified)
         self.window: LauncherWindow | None = None
         self.manager = None
@@ -737,12 +738,8 @@ class Controller(QObject):
         self._ticker = QTimer(self, interval=30000)          # "looked 5 minutes ago" stays true
         self._ticker.timeout.connect(self._show_checked)
         self._ticker.start()
-        self._refresh()
         restarted = bool(updated or failed)                     # by an update: as it was, nothing more
-        if (startup or not DEV) and not restarted:
-            # At sign-in at once: the apps' own starts are what keep the desktop waiting. Otherwise
-            # after Hanami's own window has had its moment.
-            QTimer.singleShot(0 if startup else 2500, self._start_chosen)
+        self._startup_apps(startup, restarted)
         if not startup and not DEV and not restarted:
             self.show_window()
         if reopen:
@@ -783,6 +780,16 @@ class Controller(QObject):
 
     def is_running(self, name: str) -> bool:
         return name in self.host.members or name in self._running
+
+    def _startup_apps(self, startup: bool, restarted: bool) -> None:
+        if startup and not restarted:
+            # _start_chosen takes a fresh process snapshot on the first event
+            # loop turn. Scanning synchronously here too only delays sign-in.
+            QTimer.singleShot(0, self._start_chosen)
+            return
+        self._refresh()
+        if not DEV and not restarted and self.settings.start_with:
+            QTimer.singleShot(2500, self._start_chosen)     # let the launcher paint first
 
     def open_app(self, name: str, startup: bool = False) -> None:
         """Start an app - or, if it is running, bring it up (each app does that for a second start).
