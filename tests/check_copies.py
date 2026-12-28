@@ -14,6 +14,8 @@ Written once, here in Hanami, and copied into each app:
                     and switches, with suiteicons.py and Geist Serif
     suitebloom.py   Keytap, Dropshift, Grabbit and Keyglow, in ui\\: the player of the animated cherry blossom
                     behind their windows, as Hanami's own (each app's flower, blossom.bloom, is its own)
+    suitebar.py     the Qt apps but Dockline, in ui\: the bar along the top of the window, with the way to Hanami
+    suitetoast.py   the same apps, in ui\: the cards that say what happened, and the question box
     suitelog.py     the Qt apps and Homework Hub: a windowed exe's prints, tracebacks and
                     native crashes, in a log
     suitestart.py   the apps that start with Windows themselves (Keytap, Dropshift, Dockline):
@@ -61,6 +63,8 @@ COPIES = {
     ROOT / 'app' / 'hanami' / 'ui' / 'suitetheme.py': [app / 'ui' for app in QT_APPS + [KEYGLOW]] + [DOCKLINE],
     ROOT / 'app' / 'hanami' / 'ui' / 'suitesettings.py': [app / 'ui' for app in QT_APPS + [KEYGLOW]] + [DOCKLINE],
     ROOT / 'app' / 'hanami' / 'ui' / 'suiteicons.py': [app / 'ui' for app in QT_APPS + [KEYGLOW]] + [DOCKLINE],
+    ROOT / 'app' / 'hanami' / 'ui' / 'suitebar.py': [app / 'ui' for app in QT_APPS + [KEYGLOW]],
+    ROOT / 'app' / 'hanami' / 'ui' / 'suitetoast.py': [app / 'ui' for app in QT_APPS + [KEYGLOW]],
     ROOT / 'app' / 'hanami' / 'ui' / 'GeistSerif-Regular.ttf': [app / 'ui' for app in QT_APPS + [KEYGLOW]] + [DOCKLINE],
     ROOT / 'app' / 'hanami' / 'ui' / 'GeistSerif-OFL.txt': [app / 'ui' for app in QT_APPS + [KEYGLOW]] + [DOCKLINE],
     ROOT / 'app' / 'hanami' / 'ui' / 'suitebloom.py': [app / 'ui' for app in QT_APPS + [KEYGLOW]],     # not Dockline
