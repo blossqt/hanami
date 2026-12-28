@@ -439,9 +439,14 @@ class _Job:
         self.staged: Path | None = None     # the new version, unpacked and checked, waiting to go in
         self.previous: list[str] = []       # what the old version had in its folder
         self.home: Path | None = None       # a copy updated where it is: its folder
-        self.unasked = False                # an app's update by itself, while it is closed (_auto_update)
+        self.unasked = False                # an app's or module's update by itself (_auto_update)
         self.offline = False                # it failed for want of a connection: the release isn't at fault
         self.release = None                 # the release being put in (its version is what gets recorded)
+
+    @property
+    def closed_app_update(self) -> bool:
+        """Only a closed app can be left to try again. A module may have its engine running."""
+        return self.unasked and not catalog.find(self.name).module
 
 
 class _Bridge(QObject):
@@ -723,9 +728,11 @@ class Controller(QObject):
         self._poll.start()
         self._checks = QTimer(self, interval=CHECK_EVERY * 1000)
         self._checks.timeout.connect(self.check_releases)
+        self._first_check = QTimer(self, singleShot=True)
+        self._first_check.timeout.connect(self.check_releases)
         if self.settings.check_updates:
             self._checks.start()
-            QTimer.singleShot(1000 if DEV else 8000, self.check_releases)
+            self._first_check.start(1000 if DEV else 8000)
         self._ticker = QTimer(self, interval=30000)          # "looked 5 minutes ago" stays true
         self._ticker.timeout.connect(self._show_checked)
         self._ticker.start()
@@ -1695,8 +1702,9 @@ class Controller(QObject):
     def _auto_update(self) -> None:
         """With updates installing by themselves: each app Hanami installed that has a newer
         release and isn't running now. One that is waits until it quits. And Hanami itself."""
-        if theme.quiet_now():
-            return                                          # (a game in front: once it is left)
+        # Off keeps the Hanami switch's saved value, even when a manual check finds a release.
+        if not self.settings.check_updates or theme.quiet_now():
+            return
         newer = self.hanami_update()
         if self.settings.update_hanami and newer is not None and newer.version != self._self_update_failed:
             self.update_hanami(asked=False)
@@ -1705,7 +1713,7 @@ class Controller(QObject):
         for module in catalog.MODULES:
             if self.settings.update_hanami and self.update_available(module.name) and module.name not in self.jobs \
                     and not self._cable_busy and not self._failed_lately(module.name):
-                self.install_app(module.name)
+                self._install_automatically(module.name)
         if not self.settings.auto_update:
             return
         for app in catalog.SUITE:
@@ -1714,9 +1722,12 @@ class Controller(QObject):
             if self.update_available(app.name) and app.name not in self.jobs and not self.is_running(app.name) \
                     and not self._holding(app.name) and not self._failed_lately(app.name) \
                     and not self._updating_itself(app):
-                self.install_app(app.name)
-                if app.name in self.jobs:
-                    self.jobs[app.name].unasked = True
+                self._install_automatically(app.name)
+
+    def _install_automatically(self, name: str) -> None:
+        self.install_app(name)
+        if name in self.jobs:
+            self.jobs[name].unasked = True
 
     def _updating_itself(self, app, home: Path | None = None) -> bool:
         """Whether an app with its own updater has just closed for that: it unpacks its new version as
@@ -1791,8 +1802,6 @@ class Controller(QObject):
             self._hand_over()
         else:
             self._try_hand_over()
-            if self._staged_self is not None:
-                self._hand_over_timer.start()
 
     def _in_use(self) -> bool:
         """Whether a restart now would be in the way: a game or anything full screen in front, a
@@ -1803,7 +1812,7 @@ class Controller(QObject):
         used = [w for w in (self.window, self.settings_window) if w is not None and w.isVisible() and w.isActiveWindow()]
         panel_out = self.panel is not None and self.panel.isVisible()
         return bool(theme.quiet_now() or win32.fullscreen_in_front() or used or panel_out
-                    or any(not (job.unasked and job.phase in ('wait', 'download')) for job in self.jobs.values()))
+                    or any(not (job.closed_app_update and job.phase in ('wait', 'download')) for job in self.jobs.values()))
 
     def _open_windows(self) -> str:
         """The windows open now, for the restarted Hanami to open again: 'window,settings:Sound'."""
@@ -1830,8 +1839,14 @@ class Controller(QObject):
                 self.show_settings(name.partition(':')[2], activate=False)
 
     def _try_hand_over(self) -> None:
-        if self._staged_self is not None and not self._in_use():
+        if self._staged_self is None:
+            return
+        if not self.settings.check_updates or not self.settings.update_hanami:
+            self._hand_over_timer.stop()   # still available for Update now
+        elif not self._in_use():
             self._hand_over()
+        elif not self._hand_over_timer.isActive():
+            self._hand_over_timer.start()
 
     def _hand_over(self) -> None:
         """Start the new version from where it waits, to finish the update once this one has quit
@@ -1917,7 +1932,7 @@ class Controller(QObject):
 
     def _hanami_updates_changed(self, on: bool) -> None:
         self.settings.update_hanami = on
-        self._auto_update()
+        self._apply_update_preferences()
 
     def _updates_changed(self, check: bool, notify: bool, auto: bool) -> None:
         self.settings.set_updates(check, notify, auto)
@@ -1927,8 +1942,20 @@ class Controller(QObject):
                 self.check_releases()
         elif not check:
             self._checks.stop()
-        self._auto_update()
+            self._first_check.stop()
+        self._apply_update_preferences()
         self._show_checked()
+
+    def _apply_update_preferences(self) -> None:
+        """Apply the choice to pending updates too. Never interrupt a file swap or a manual update."""
+        for job in list(self.jobs.values()):
+            if not job.unasked or job.phase == 'place':
+                continue
+            enabled = self.settings.update_hanami if catalog.find(job.name).module else self.settings.auto_update
+            if not self.settings.check_updates or not enabled:
+                self.cancel_install(job.name)
+        self._auto_update()
+        self._try_hand_over()
 
     def show_page(self, name: str) -> None:
         app = catalog.HANAMI if name == catalog.HANAMI.name else catalog.BY_NAME[name]
@@ -2055,7 +2082,7 @@ class Controller(QObject):
                 self._job_finished(name, 'Cancelled.')
             return
         job.staged = staged
-        if job.unasked and not self._still_wanted(job):
+        if job.closed_app_update and not self._still_wanted(job):
             self._job_finished(name, 'Cancelled.')
             return
         job.restart = (job.kind == 'install' or self._holding(name)) and not catalog.find(name).module

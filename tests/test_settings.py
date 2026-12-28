@@ -1253,7 +1253,7 @@ class SelfUpdateTests(_Controlled):
     def tearDown(self):
         for patch in self._patches:
             patch.stop()
-        self.controller.settings._store.remove('updates/hanami')
+        self.controller.settings._store.remove('updates')
         super().tearDown()
 
     def settle(self, until, seconds=5.0):
@@ -1261,6 +1261,93 @@ class SelfUpdateTests(_Controlled):
         while time.monotonic() < deadline and not until():
             qt.processEvents()
             time.sleep(0.02)
+
+    def test_off_blocks_known_and_new_releases_but_keeps_the_hanami_choice(self):
+        from unittest import mock
+        c = self.controller
+        module = hanami.catalog.VOICE.name
+        c.latest[module] = hanami.releases.Release(module, '9.9.9', '', '', None)
+        c.show_settings('Updates')
+        window = c.settings_window
+        self.addCleanup(window.close)
+        with mock.patch.object(c, 'update_hanami') as update, mock.patch.object(c, 'install_app') as install, \
+                mock.patch.object(c, 'update_available', lambda name: name == module):
+            window.update_buttons['off'].click()
+            self.assertFalse(c.settings.check_updates)
+            self.assertTrue(c.settings.update_hanami)
+            self.assertFalse(window.hanami_auto.isEnabled())
+            self.assertFalse(c._checks.isActive())
+            c._releases_checked({'Hanami': c.latest['Hanami']})  # a manual check or one already running
+            c._game_changed(False)
+            update.assert_not_called()
+            install.assert_not_called()
+            self.assertFalse(c._first_check.isActive(), 'the delayed startup check was cancelled')
+            window.update_buttons['tell'].click()
+            self.assertTrue(window.hanami_auto.isEnabled())
+            update.assert_called_once_with(asked=False)
+            install.assert_called_once_with(module)
+
+    def test_off_pauses_a_downloaded_restart_until_requested(self):
+        c = self.controller
+        c.panel.show()
+        self.addCleanup(c.panel.hide)
+        c._auto_update()
+        self.settle(lambda: c._staged_self is not None)
+        self.assertTrue(c._hand_over_timer.isActive())
+        c._updates_changed(False, False, False)
+        c.panel.hide()
+        c._try_hand_over()
+        self.assertEqual(self.started, [])
+        self.assertFalse(c._hand_over_timer.isActive())
+        c.update_hanami()
+        self.assertEqual(len(self.started), 1)
+        self.assertEqual(self.prepared, ['9.9.9'])
+
+    def test_turning_off_hanami_while_downloading_holds_the_restart(self):
+        c = self.controller
+        c._auto_update()
+        c._hanami_updates_changed(False)
+        self.settle(lambda: c._staged_self is not None or self.started)
+        self.assertEqual(self.started, [])
+        self.assertEqual(c._staged_self, self.staged)
+        self.assertFalse(c._hand_over_timer.isActive())
+        c._hanami_updates_changed(True)
+        self.assertEqual(len(self.started), 1)
+        self.assertEqual(self.prepared, ['9.9.9'])
+
+    def test_off_cancels_only_automatic_jobs_before_placement(self):
+        from unittest import mock
+        c = self.controller
+        module = hanami.catalog.VOICE.name
+        with mock.patch.object(c, '_download'), mock.patch.object(c, 'hanami_update', return_value=None), \
+                mock.patch.object(c, 'update_available', lambda name: name in (module, 'Keytap')), \
+                mock.patch.object(c, 'is_running', return_value=False), mock.patch.object(c, '_holding', return_value=False):
+            c._updates_changed(True, True, True)
+            c.install_app('Grabbit')                              # explicitly requested
+            placing = c.jobs['Keyglow'] = hanami._Job('Keyglow', 'update')
+            placing.unasked, placing.phase = True, 'place'
+            c._updates_changed(False, False, False)
+            self.assertTrue(c.jobs[module].cancel.is_set())
+            self.assertTrue(c.jobs['Keytap'].cancel.is_set())
+            self.assertFalse(c.jobs['Grabbit'].cancel.is_set())
+            self.assertFalse(placing.cancel.is_set())
+
+    def test_module_follows_hanami_even_when_apps_are_notify_only(self):
+        from unittest import mock
+        c = self.controller
+        module = hanami.catalog.VOICE.name
+        with mock.patch.object(c, '_download'), mock.patch.object(c, 'hanami_update', return_value=None), \
+                mock.patch.object(c, 'update_available', lambda name: name == module), \
+                mock.patch.object(c, '_holding', return_value=True), mock.patch.object(c, '_when_quit') as wait:
+            c._updates_changed(True, True, False)
+            self.assertTrue(c._in_use(), 'a module download still holds up a restart')
+            job = c.jobs[module]
+            c._job_prepared(module, self.staged)
+            wait.assert_called_once_with(job, c._place)
+            with mock.patch.object(c, '_job_finished') as finish:
+                c._hanami_updates_changed(False)
+                finish.assert_called_once_with(module, 'Cancelled.')
+                self.assertTrue(job.cancel.is_set())
 
     def test_put_in_by_itself_while_not_in_use(self):
         self.controller._auto_update()
