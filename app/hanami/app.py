@@ -440,6 +440,7 @@ class _Job:
         self.previous: list[str] = []       # what the old version had in its folder
         self.home: Path | None = None       # a copy updated where it is: its folder
         self.unasked = False                # an app's or module's update by itself (_auto_update)
+        self.dropped = False                # stopped by turning automatic updates off (_apply_update_preferences)
         self.offline = False                # it failed for want of a connection: the release isn't at fault
         self.release = None                 # the release being put in (its version is what gets recorded)
 
@@ -1953,6 +1954,7 @@ class Controller(QObject):
                 continue
             enabled = self.settings.update_hanami if catalog.find(job.name).module else self.settings.auto_update
             if not self.settings.check_updates or not enabled:
+                job.dropped = True
                 self.cancel_install(job.name)
         self._auto_update()
         self._try_hand_over()
@@ -2201,6 +2203,8 @@ class Controller(QObject):
             self._voice_wanted()
         self._refresh()
         self._changed()
+        if job.dropped and isinstance(result, str):
+            self._auto_update()                             # turned on again before it had stopped
 
     # ------------------------------------------------------------------ tray
 

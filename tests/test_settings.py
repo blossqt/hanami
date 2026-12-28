@@ -1332,6 +1332,22 @@ class SelfUpdateTests(_Controlled):
             self.assertFalse(c.jobs['Grabbit'].cancel.is_set())
             self.assertFalse(placing.cancel.is_set())
 
+    def test_turned_off_and_on_again_before_it_stopped_it_starts_over(self):
+        from unittest import mock
+        c = self.controller
+        with mock.patch.object(c, '_download') as download, mock.patch.object(c, 'hanami_update', return_value=None), \
+                mock.patch.object(c, 'update_available', lambda name: name == 'Keytap'), \
+                mock.patch.object(c, 'is_running', return_value=False), mock.patch.object(c, '_holding', return_value=False):
+            c._updates_changed(True, True, True)
+            c._updates_changed(False, False, False)
+            c._updates_changed(True, True, True)
+            self.assertEqual(download.call_count, 1, 'the first is still stopping')
+            c._job_finished('Keytap', 'Cancelled.')
+            self.assertEqual(download.call_count, 2)
+            c.cancel_install('Keytap')
+            c._job_finished('Keytap', 'Cancelled.')
+            self.assertEqual(download.call_count, 2, 'stopped by hand, it stays stopped')
+
     def test_module_follows_hanami_even_when_apps_are_notify_only(self):
         from unittest import mock
         c = self.controller
