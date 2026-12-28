@@ -194,6 +194,17 @@ class InstallTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(WORK / 'Programs', ignore_errors=True)
 
+    def test_repair_uses_a_full_download_even_when_an_old_folder_exists(self):
+        have = folder(WORK / 'Programs' / 'Blossom', {'Blossom.exe': b'broken'})
+        release = mock.Mock(asset=mock.Mock())
+        with mock.patch.object(installer.parts, 'build') as parts, \
+                mock.patch.object(releases, 'download', side_effect=releases.Offline('Offline')) as download:
+            with self.assertRaises(releases.Offline):
+                installer.prepare(BLOSSOM, release, have=have, fresh=True)
+            parts.assert_not_called()
+            download.assert_called_once()
+        self.assertEqual((have / 'Blossom.exe').read_bytes(), b'broken')
+
     def test_install_update_and_remove_keep_what_is_not_theirs(self):
         publish('test/note', 'Note', '1.0.0', 'Note.exe', b'MZ one')
         steps = []

@@ -30,7 +30,7 @@ import time
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QSettings, QSignalBlocker, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QFont, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
@@ -114,15 +114,43 @@ class Settings:
             record = json.loads(str(self._store.value(f'apps/{name}/installed', '') or 'null'))
         except ValueError:
             return None
-        if not isinstance(record, dict) or not catalog.installed_exe(catalog.find(name)).is_file():
+        if not isinstance(record, dict):
             return None
-        return record
+        # Locate program can point at a second copy. The install record belongs
+        # only to the default one, including its version and list of files.
+        return record if self.exe(name) == catalog.installed_exe(catalog.find(name)) else None
 
     def set_installed(self, name: str, version: str | None, files: list[str] | None = None) -> None:
         if version is None:
             self._store.remove(f'apps/{name}/installed')
         else:
             self._store.setValue(f'apps/{name}/installed', json.dumps({'version': version, 'files': files}))
+
+    @property
+    def home_pins(self) -> list[str] | None:
+        # None follows installed apps. An empty list deliberately leaves Home empty.
+        try:
+            names = json.loads(str(self._store.value('launcher/favorites', 'null')))
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(names, list):
+            return None
+        return list(dict.fromkeys(n for n in names if isinstance(n, str) and n in catalog.BY_NAME))
+
+    def set_home_pins(self, names: list[str]) -> None:
+        self._store.setValue('launcher/favorites', json.dumps(names))
+
+    def activity(self, name: str) -> list[str]:
+        try:
+            entries = json.loads(str(self._store.value(f'apps/{name}/activity', '[]')))
+        except ValueError:
+            return []
+        return [line for line in entries if isinstance(line, str)][:5] if isinstance(entries, list) else []
+
+    def record_activity(self, name: str, event: str) -> None:
+        # Only successful actions on this PC. Never store paths or error details.
+        entry = time.strftime('%Y-%m-%d  %H:%M') + '    ' + event
+        self._store.setValue(f'apps/{name}/activity', json.dumps([entry, *self.activity(name)[:4]]))
 
     def told(self, name: str) -> str:
         """The newest release Hanami has already mentioned, so it says so once."""
@@ -402,7 +430,7 @@ class _Job:
 
     def __init__(self, name: str, kind: str):
         self.name = name
-        self.kind = kind            # 'install', 'update' or 'uninstall'
+        self.kind = kind            # 'install', 'update', 'repair' or 'uninstall'
         self.phase = 'download' if kind != 'uninstall' else 'quit'
         self.done = self.total = 0
         self.cancel = threading.Event()
@@ -577,6 +605,7 @@ class Controller(QObject):
         self.host.changed.connect(self._changed)
         self.host.notified.connect(self._notified)
         self.window: LauncherWindow | None = None
+        self.manager = None
         self.settings_window: SettingsWindow | None = None
         self._settings_apps: list[str] = []         # the apps it was made listing (_make_settings)
         # Start with Windows: asked of schtasks, which can take seconds, on a thread of its own, in
@@ -1518,6 +1547,7 @@ class Controller(QObject):
             self._show_voice_module()
         elif self.window is not None:                           # its card alone
             self.window.cards[name].show_state(self.card_state(name))
+            self._sync_manager(name)
 
     def built_here(self, name: str) -> Path | None:
         """The folder of a local build or registered Setup install that Hanami updates
@@ -1581,6 +1611,7 @@ class Controller(QObject):
         if name not in catalog.BY_NAME or name in self._checking_apps or name in self.jobs:
             return
         self._checking_apps.add(name)
+        self._sync_manager(name)
         self._card_note(name, 'Checking for updates…')
         app = catalog.BY_NAME[name]
         exes = self._unrecorded_exes([name])
@@ -1906,7 +1937,7 @@ class Controller(QObject):
 
     # ------------------------------------------------------------------ installing
 
-    def install_app(self, name: str) -> None:
+    def install_app(self, name: str, *, repair: bool = False) -> None:
         """Install an app, or update the copy Hanami installed, from its newest release.
 
         The new version is downloaded, unpacked and checked while the old one
@@ -1916,7 +1947,7 @@ class Controller(QObject):
             return
         home = self.built_here(name)
         kind = 'update' if self.settings.installed(name) or home else 'install'
-        job = self.jobs[name] = _Job(name, kind)
+        job = self.jobs[name] = _Job(name, 'repair' if repair else kind)
         job.home = home
         self.problems.pop(name, None)
         self._check_errors.pop(name, None)
@@ -1927,7 +1958,9 @@ class Controller(QObject):
             return
         if ask:
             answer = QMessageBox.question(
-                self.window, 'Hanami', f'Uninstall {name}?\n\nIts settings and saved files are kept.')
+                self.manager if self.manager and self.manager.isVisible() else self.window, 'Hanami',
+                f'Uninstall {name}?\n\nIts settings and saved files are kept.', QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No)
             if answer != QMessageBox.Yes:
                 return
         job = self.jobs[name] = _Job(name, 'uninstall')
@@ -2003,8 +2036,9 @@ class Controller(QObject):
                 job.release = release
                 if known is None:
                     self.latest[job.name] = release
+                options = {'fresh': True} if job.kind == 'repair' else {}
                 self._bridge.prepared.emit(job.name, installer.prepare(app, release, progress, job.cancel,
-                                                                              have=job.home))
+                                                                       have=job.home, **options))
             except releases.ReleaseError as error:
                 job.offline = isinstance(error, releases.Offline)
                 self._bridge.finished.emit(job.name, str(error))
@@ -2084,6 +2118,7 @@ class Controller(QObject):
                 self._show_voice_module()
             elif self.window is not None:                   # its card alone
                 self.window.cards[name].show_state(self.card_state(name))
+                self._sync_manager(name)
 
     def _job_finished(self, name: str, result) -> None:
         job = self.jobs.pop(name, None)
@@ -2105,6 +2140,9 @@ class Controller(QObject):
                 self._voice_start()                         # (if on: the update did not go in, the old one goes on)
         elif job.kind == 'uninstall':
             self.settings.set_installed(name, None)
+            if not module:
+                self.settings.record_activity(name, 'Uninstalled')
+                self._manage_startup(name, False)
             self.problems.pop(name, None)
         elif module:
             # A part of Hanami: nothing said (its page shows it), and the engine started again if it ran
@@ -2122,8 +2160,11 @@ class Controller(QObject):
                 self.settings.set_installed(name, version, result)
             self.settings.set_told(name, version)
             self.problems.pop(name, None)
-            self._say('Hanami', f'{name} {version} is installed.' if job.kind == 'install'
-                                  else f'{name} updated to {version}.', icons.app_icon(), 4000)
+            event = {'install': 'Installed', 'update': 'Updated to', 'repair': 'Repaired'}[job.kind]
+            self.settings.record_activity(name, f'{event} {version}')
+            message = {'install': f'{name} {version} is installed.', 'repair': f'{name} {version} was repaired.',
+                       'update': f'{name} updated to {version}.'}
+            self._say('Hanami', message[job.kind], icons.app_icon(), 4000)
             if job.restart and not DEV:
                 # A new install opens; an update starts again in the tray, as it was (the user's wish)
                 self.open_app(name, startup=job.kind != 'install')
@@ -2241,9 +2282,8 @@ class Controller(QObject):
             return
         if self.settings_window is not None or not self._server.isListening():
             return                      # made already - or this Hanami is going (its server closed)
-        window = self._make_settings()
-        window.winId()
-        window.grab()
+        # Keep the embedded page non-native so it can join the launcher stack.
+        self._make_settings().grab()
 
     def _shortcut_groups(self) -> list:
         """Hanami's keyboard shortcuts, for its sheet (Ctrl+/): the hotkeys as they are set now."""
@@ -2254,11 +2294,107 @@ class Controller(QObject):
         return ([('Anywhere', anywhere)] if anywhere else []) + [
             ('Copying text from the screen', [('Enter', 'Copy what is chosen'), ('Ctrl+A', 'Choose all of it'),
                                               ('Esc', 'Stop')]),
-            ('In this window', [('Ctrl+/', 'These shortcuts'), ('Esc', 'Close the window')])]
+            ('In this window', [('Ctrl+K', 'Search apps'), ('Ctrl+/', 'These shortcuts'),
+                                 ('Esc', 'Go back or close Home')])]
+
+    def show_manager(self, name: str = '') -> None:
+        from .ui.management import AppManager
+        if self.manager is None:
+            self.manager = AppManager(self._make_window())
+            self.manager.selected.connect(self._present_app)
+            self.manager.action.connect(self._manage_action)
+            self.manager.startup.connect(self._manage_startup)
+        self.manager.choose(name, self._listed_apps())
+        self._present_app(self.manager.name)
+        self.window.show_detail(self.manager)
+
+    def _source(self, name: str, state: CardState) -> str:
+        if not state.exe:
+            return ''
+        if state.installed:
+            return 'hanami'
+        if self.built_here(name) is None:
+            return 'external'
+        return 'build' if state.exe == catalog.BY_NAME[name].dev_build else 'setup'
+
+    def _present_app(self, name: str) -> None:
+        state = self.card_state(name)
+        release = self.latest.get(name)
+        self.manager.pin.setText('Unpin from Home' if self.window.cards[name].pinned else 'Pin to Home')
+        self.manager.present(state, source=self._source(name, state),
+                             startup=name in self.settings.start_with,
+                             checking=self._checking or name in self._checking_apps,
+                             failed=name in self._check_failures,
+                             notes=release.notes if release and release.asset else '',
+                             history=self.settings.activity(name))
+
+    def _sync_manager(self, name: str = '') -> None:
+        if self.manager is not None and self.manager.isVisible() and (not name or name == self.manager.name):
+            self._present_app(self.manager.name)
+
+    def _manage_startup(self, name: str, on: bool) -> None:
+        chosen = self.settings.start_with
+        if on and name not in chosen:
+            self.settings.start_with = [*chosen, name]
+        elif not on and name in chosen:
+            self.settings.start_with = [item for item in chosen if item != name]
+        if self.settings_window is not None:
+            check = self.settings_window.start_with.get(name)
+            if check is not None:
+                with QSignalBlocker(check):
+                    check.setChecked(on)
+        self._sync_manager(name)
+
+    def _manage_action(self, name: str, action: str) -> None:
+        state = self.card_state(name)
+        source = self._source(name, state)
+        if action == 'settings':
+            self.show_settings('Updates')
+        elif action == 'pin':
+            self.window.home.pin(name)
+        elif action == 'notes':
+            self.show_page(name)
+        elif action == 'folder' and state.exe:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(state.exe.parent)))
+        elif action == 'cancel':
+            self.cancel_install(name)
+        elif state.busy:
+            return
+        elif action == 'open':
+            if state.exe:
+                self.open_app(name)
+            else:
+                self.install_app(name)
+        elif action == 'quit' and state.in_tray:
+            self.quit_app(name)
+        elif action == 'update' and state.update:
+            self.install_app(name)
+        elif action == 'check':
+            self.check_app(name)
+        elif action == 'locate':
+            self.window._locate(name, self.manager)
+        elif action == 'remove' and source == 'hanami':
+            self.uninstall_app(name)
+        elif action == 'windows' and source == 'setup':
+            QDesktopServices.openUrl(QUrl('ms-settings:appsfeatures'))
+        elif action == 'repair' and source in ('hanami', 'setup') and state.version and state.latest == state.version:
+            answer = QMessageBox.question(
+                self.manager, f'Repair {name}', f'Download a fresh copy of {name} {state.version}?\n\n'
+                'Hanami will close the app and replace its program files. Your settings and saved files will stay.',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            # A release check or automatic update may finish during the question.
+            current = self.card_state(name)
+            if (answer == QMessageBox.Yes and current.exe == state.exe and self._source(name, current) == source
+                    and current.version == current.latest == state.version and name not in self._check_failures
+                    and not self._checking and name not in self._checking_apps):
+                self.install_app(name, repair=True)
+        self._sync_manager(name)
 
     def _make_window(self) -> LauncherWindow:
         if self.window is None:
             self.window = LauncherWindow()
+            self.window.home.custom = self.settings.home_pins
+            self.window.home.pins_changed.connect(self.settings.set_home_pins)
             self.window.sound.setVisible(self.settings.window_sound)
             suitesettings.shortcut_sheet(self.window, 'Hanami', self._shortcut_groups)
             self.window.settings_clicked.connect(self.show_settings)
@@ -2271,6 +2407,7 @@ class Controller(QObject):
             self.window.update_hanami.connect(self.update_hanami)
             self.window.check_updates.connect(self.check_releases)
             self.window.check_app.connect(self.check_app)
+            self.window.manage_apps.connect(self.show_manager)
             self.window.exe_chosen.connect(self._exe_chosen)
             self.window.output_clicked.connect(self.choose_output)
             self._update_window()
@@ -2281,6 +2418,8 @@ class Controller(QObject):
             feel.pressed('window', self._make_window())
         self._make_window()
         self._update_window()
+        if not self.window.isVisible():
+            self.window.go_home()
         self.window.show()
         self.window.raise_()
         self.window.activateWindow()
@@ -2316,7 +2455,7 @@ class Controller(QObject):
         self._settings_apps = apps
         s = self.settings
         self.settings_window = SettingsWindow(*args, apps=apps, panel_sensitivity=s.panel_sensitivity,
-                                              voice=(s.voice_on, s.voice_mic[0], s.voice_level))
+                                              voice=(s.voice_on, s.voice_mic[0], s.voice_level), embedded=True)
         self.settings_window.show_start_with_windows(self._sign_in)
         self.settings_window.startup_changed.connect(self._startup_changed)
         self.settings_window.sound_changed.connect(self._sound_changed)
@@ -2349,6 +2488,8 @@ class Controller(QObject):
     def show_settings(self, page: str = '', activate: bool = True) -> None:
         opening = self.settings_window is None or not self.settings_window.isVisible()
         window = self._make_settings()
+        launcher = self._make_window()
+        launcher.show_detail(window)
         if opening:
             feel.pressed('settings', window)
         if self._sign_in is None and self._sign_in_work.idle():
@@ -2368,13 +2509,13 @@ class Controller(QObject):
         self._show_checked()
         self._show_hanami_update()
         if not activate:                            # reopened after an update: behind what is in front
-            self.settings_window.setAttribute(Qt.WA_ShowWithoutActivating, True)
-            self.settings_window.show()
-            self.settings_window.setAttribute(Qt.WA_ShowWithoutActivating, False)
+            launcher.setAttribute(Qt.WA_ShowWithoutActivating, True)
+            launcher.show()
+            launcher.setAttribute(Qt.WA_ShowWithoutActivating, False)
             return
-        self.settings_window.show()
-        self.settings_window.raise_()
-        self.settings_window.activateWindow()
+        launcher.show()
+        launcher.raise_()
+        launcher.activateWindow()
 
     def _settings_outputs(self, outputs, error) -> None:
         if self.settings_window is not None:
@@ -2409,6 +2550,7 @@ class Controller(QObject):
         self.window.arrange([app.name for app in catalog.SUITE if self.listed(app.name)])
         for app in catalog.SUITE:
             self.window.cards[app.name].show_state(self.card_state(app.name))
+        self._sync_manager()
         mine = self.latest.get(catalog.HANAMI.name)
         self.window.show_checking(self._checking, self._just_found_nothing(), bool(self._check_failures))
         self.window.show_hanami(mine.version if mine and releases.is_newer(mine.version, __version__) else '',
@@ -2445,6 +2587,7 @@ class Controller(QObject):
 
     def _startup_changed(self, on: bool, names: list[str]) -> None:
         self.settings.start_with = names
+        self._sync_manager()
         if self._sign_in is None or on == self._sign_in:
             return                  # not known yet (the switch can't be used), or only the apps changed
         self._sign_in = on

@@ -959,6 +959,43 @@ class MotionTests(unittest.TestCase):
         finally:
             suitetheme._frame_rate()
 
+    def test_settings_wheel_never_edits_a_value(self):
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QSlider, QSpinBox
+        if not isinstance(app.style(), suitetheme.SuiteStyle):
+            suitetheme.install(app)
+        window = QWidget()
+        page = QWidget()
+        page.setObjectName('settings')
+        QVBoxLayout(window).addWidget(page)
+        self.addCleanup(window.close)
+        layout = QVBoxLayout(page)
+        controls = [QSlider(Qt.Horizontal), QSpinBox(), QDoubleSpinBox(), QComboBox()]
+        for control in controls:
+            layout.addWidget(control)
+            if isinstance(control, QComboBox):
+                control.addItems(['First', 'Second', 'Third'])
+                control.setCurrentIndex(1)
+            else:
+                control.setValue(10)
+        window.show()
+        app.processEvents()
+        for control in controls:
+            value = control.currentIndex if isinstance(control, QComboBox) else control.value
+            before = value()
+            control.setFocus()
+            for motion in (True, False):
+                for delta, pixels in ((120, 0), (-120, 0), (-15, -8)):
+                    with self.subTest(control=type(control).__name__, motion=motion, delta=delta), \
+                            mock.patch.object(suitetheme, 'motion_on', return_value=motion):
+                        wheel = QWheelEvent(QPointF(5, 5), QPointF(control.mapToGlobal(QPoint(5, 5))),
+                                            QPoint(0, pixels), QPoint(0, delta), Qt.NoButton, Qt.NoModifier,
+                                            Qt.NoScrollPhase, False)
+                        QApplication.sendEvent(control, wheel)
+                        self.assertEqual(value(), before)
+                        self.assertFalse(wheel.isAccepted(), 'the page must be allowed to scroll')
+
     def test_the_wheel_glides(self):
         from PySide6.QtCore import QPointF
         from PySide6.QtGui import QWheelEvent

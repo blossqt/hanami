@@ -219,7 +219,7 @@ def place(app: SuiteApp, staged: Path, previous: list[str], home: Path | None = 
 
 
 def prepare(app: SuiteApp, release: Release, progress: Progress | None = None, cancel=None,
-            staged: Path | None = None, have: Path | None = None) -> Path:
+            staged: Path | None = None, have: Path | None = None, *, fresh: bool = False) -> Path:
     """Steps 1-3: download, unpack and check, beside the install (or into staged) - all
     while the old version may still be running. Returns the staged folder.
     have: the folder of the version already here, from which what didn't change is taken."""
@@ -228,7 +228,8 @@ def prepare(app: SuiteApp, release: Release, progress: Progress | None = None, c
     (staged.parent if staged else catalog.programs()).mkdir(parents=True, exist_ok=True)
     staged = staged or _beside(app, '.new')
     have = have or catalog.install_dir(app)
-    if not app.single_exe and have.is_dir():
+    # A repair must work even if local program files are corrupt.
+    if not fresh and not app.single_exe and have.is_dir():
         try:
             parts.build(release.asset, have, staged, progress, cancel, first=app is catalog.HANAMI)
             if progress:

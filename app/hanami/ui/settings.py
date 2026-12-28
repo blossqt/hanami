@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
@@ -74,18 +74,24 @@ class SettingsWindow(QWidget):
                  text: tuple[bool, str] = (True, ''), panel_buttons: list[str] | None = None,
                  window_sound: bool = True, panel_hidden: list[str] | None = None,
                  apps: list[str] | None = None, panel_sensitivity: int | None = None,
-                 voice: tuple[bool, str, int] = (False, '', 0)):
+                 voice: tuple[bool, str, int] = (False, '', 0), *, embedded: bool = False):
         super().__init__()
         # the apps it has ticks for: all, but for one shown only once it is on this PC
         self._apps = [app for app in SUITE if apps is None or app.name in apps]
         self.setWindowTitle('Hanami settings')
         self.setWindowIcon(icons.app_icon())
-        theme.frost(self)
-        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.95, 0.62))
-        theme.closes_on_escape(self)
+        if not embedded:
+            theme.frost(self)
+            self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.95, 0.62))
+            theme.closes_on_escape(self)
         frame = suitesettings.SettingsFrame(self, icons.render_app_icon(28))
         self.nav, self.pages = frame.nav, frame.pages
-        self.pages.currentChanged.connect(self.blossom.turned)
+        if embedded:
+            self.layout().setContentsMargins(0, 0, 0, 0)
+            self.setMinimumSize(0, 0)
+            self.setProperty('pageMinimum', QSize(840, 670))
+        else:
+            self.pages.currentChanged.connect(self.blossom.turned)
         made = [self._general(start_with, starts_with_windows),
                 self._edge_panel(panel_edge, tab, list(pinned or []), panel_pages, brightness_on,
                                  panel_buttons, panel_hidden or [], panel_sensitivity),

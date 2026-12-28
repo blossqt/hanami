@@ -775,6 +775,118 @@ class BuiltHereUpdateTests(_Controlled):
         self.assertIsNone(self.controller.settings.installed('Keytap'), 'not recorded as installed by Hanami')
 
 
+class AppManagementTests(_Controlled):
+    def test_pins_survive_reordering_and_an_intentionally_empty_home(self):
+        from hanami.ui.launcher import LauncherWindow
+        window = LauncherWindow()
+        self.addCleanup(window.close)
+        settings = self.controller.settings
+        self.addCleanup(settings._store.remove, 'launcher/favorites')
+        window.home.pins_changed.connect(settings.set_home_pins)
+        window._refresh_views()
+        self.assertTrue(window.home.discover)
+        window.home.pin('Grabbit')
+        self.assertEqual(settings.home_pins, ['Grabbit'])
+        window.home.pin('Keytap')
+        window.home.move_pin('Keytap', 'Grabbit')
+        self.assertEqual(settings.home_pins, ['Keytap', 'Grabbit'])
+        window.home.pin('Keytap')
+        window.home.pin('Grabbit')
+        self.assertEqual(settings.home_pins, [])
+        self.assertFalse(window.home.discover)
+
+    def test_library_keeps_the_filter_and_query_after_app_details(self):
+        from hanami.ui.launcher import LauncherWindow
+        from hanami.ui.management import AppManager
+        window = LauncherWindow()
+        self.addCleanup(window.close)
+        window.cards['Grabbit'].show_state(hanami.CardState(exe=Path(sys.executable), update=True))
+        window.library('Updates')
+        window.search.setText('GRAB')
+        self.assertEqual(window._arranged, ['Grabbit'])
+        window.show_detail(AppManager(window))
+        window.go_back()
+        self.assertEqual(window.category, 'Updates')
+        self.assertEqual(window.search.text(), 'GRAB')
+        self.assertEqual(window._arranged, ['Grabbit'])
+        window.library('Available')
+        self.assertNotIn('Grabbit', window._arranged)
+        window.go_back()
+        self.assertIs(window.pages.currentWidget(), window.home)
+        self.assertEqual(window.search.text(), '')
+
+
+    def test_all_apps_and_installation_owners(self):
+        from hanami.ui.management import AppManager
+        window = AppManager(None)
+        self.addCleanup(window.close)
+        for app in hanami.catalog.SUITE:
+            window.choose(app.name)
+            self.assertEqual(window.name, app.name)
+            for source in ('', 'external', 'setup', 'hanami', 'build'):
+                state = hanami.CardState(exe=Path(sys.executable) if source else None, latest='1.0.0',
+                                         version='1.0.0' if source else '', installed=source == 'hanami')
+                window.present(state, source=source, startup=False, checking=False, failed=False,
+                               notes='**[Download Setup](https://example.invalid)**\n\n- Better controls.',
+                               history=[])
+                buttons = window.controls
+                self.assertEqual(buttons['open'].text(), 'Start' if source else 'Install')
+                self.assertEqual(buttons['repair'].isVisibleTo(window), source in ('setup', 'hanami'))
+                self.assertEqual(buttons['windows'].isVisibleTo(window), source == 'setup')
+                self.assertEqual(buttons['remove'].isVisibleTo(window), source == 'hanami')
+                self.assertEqual(window.notes.text(), '- Better controls.')
+                self.assertTrue(window.recent.isHidden())
+
+    def test_repair_requires_the_same_release_and_confirmation(self):
+        from unittest import mock
+        c = self.controller
+        state = hanami.CardState(exe=Path(sys.executable), version='2.0.0', installed=True, latest='2.0.0')
+        with mock.patch.object(c, 'card_state', return_value=state), mock.patch.object(c, 'install_app') as install, \
+                mock.patch.object(hanami.QMessageBox, 'question', return_value=hanami.QMessageBox.No) as question:
+            c._manage_action('Grabbit', 'repair')
+            install.assert_not_called()
+            question.return_value = hanami.QMessageBox.Yes
+            c._manage_action('Grabbit', 'repair')
+            install.assert_called_once_with('Grabbit', repair=True)
+            install.reset_mock()
+            c._check_failures.add('Grabbit')
+            c._manage_action('Grabbit', 'repair')
+            install.assert_not_called()
+
+    def test_locating_a_second_copy_keeps_the_original_record_separate(self):
+        from unittest import mock
+        settings = self.controller.settings
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'Keytap.exe'
+            program.touch()
+            with mock.patch.object(hanami.catalog, 'installed_exe', return_value=program):
+                try:
+                    settings.set_installed('Keytap', '1.0.0', ['Keytap.exe'])
+                    settings.set_exe('Keytap', sys.executable)
+                    self.assertIsNone(settings.installed('Keytap'))
+                    settings.set_exe('Keytap', '')
+                    self.assertEqual(settings.installed('Keytap')['version'], '1.0.0')
+                finally:
+                    settings.set_installed('Keytap', None)
+                    settings.set_exe('Keytap', '')
+
+    def test_startup_choices_and_local_history(self):
+        c = self.controller
+        before = c.settings.start_with
+        self.addCleanup(setattr, c.settings, 'start_with', before)
+        c.settings.start_with = ['Keytap']
+        c._manage_startup('Grabbit', True)
+        self.assertEqual(set(c.settings.start_with), {'Keytap', 'Grabbit'})
+        c._manage_startup('Grabbit', False)
+        self.assertEqual(c.settings.start_with, ['Keytap'])
+        for i in range(7):
+            c.settings.record_activity('Grabbit', f'Updated to 1.0.{i}')
+        history = c.settings.activity('Grabbit')
+        self.assertEqual(len(history), 5)
+        self.assertTrue(history[0].endswith('1.0.6'))
+        self.assertTrue(history[-1].endswith('1.0.2'))
+
+
 class FirstUseTests(_Controlled):
     def test_icons_before_install_and_after_resize(self):
         from hanami.ui import launcher
@@ -1265,6 +1377,7 @@ class SelfUpdateTests(_Controlled):
         from hanami.ui.launcher import LINE, LauncherWindow
         launcher = LauncherWindow()
         try:
+            launcher.library()
             launcher.show()
             for size in ((760, 440), (900, 1000)):
                 launcher.resize(*size)
@@ -2156,7 +2269,7 @@ class WindowThreadTests(_Controlled):
         made = controller.settings_window
         try:
             self.assertIsNotNone(made)
-            self.assertTrue(made.internalWinId(), 'its own window made')
+            self.assertFalse(made.internalWinId(), 'the embedded page needs no native handle')
             self.assertFalse(made.isVisible(), 'and not shown')
             controller.show_settings()
             self.assertIs(controller.settings_window, made, 'the one made ready is the one opened')
@@ -2271,6 +2384,7 @@ class MorphTests(unittest.TestCase):
         self.window = LauncherWindow()
         self.names = [n for n in self.window.cards][:5]
         self.window.arrange(self.names)
+        self.window.library()
         for name in self.names:
             self.window.cards[name].show_state(CardState(exe=Path(sys.executable), version='1.0.0', installed=True))
         self.window.resize(1000, 900)
@@ -2355,6 +2469,7 @@ class CompactCardsTests(unittest.TestCase):
         exe = Path(sys.executable)
         self.names = [n for n in self.window.cards][:5]
         self.window.arrange(self.names)
+        self.window.library()
         for name in self.names:
             self.window.cards[name].show_state(CardState(exe=exe, running=True, in_tray=True, version='1.2.3', installed=True))
         self.window.show()
@@ -2370,7 +2485,9 @@ class CompactCardsTests(unittest.TestCase):
         for width in range(window.minimumWidth(), 1100, 90):
             for height in range(window.minimumHeight(), 820, 45):
                 self.size(width, height)
-                self.assertEqual(window.cards_area.verticalScrollBar().maximum(), 0, (width, height))
+                if window._columns == 2:
+                    self.assertEqual(window.cards_area.verticalScrollBar().maximum(), 0, (width, height))
+                self.assertEqual(window.cards_area.horizontalScrollBar().maximum(), 0, (width, height))
                 for card in window.cards.values():
                     if card.isVisible():
                         self.assertLessEqual(card.geometry().right(), window.cards_area.viewport().width(), (width, height))
@@ -2480,6 +2597,12 @@ class CompactCardsTests(unittest.TestCase):
         window = self.window
         card = window.cards[self.names[0]]
         self.size(window.minimumWidth(), window.minimumHeight())
+        self.assertEqual(window._columns, 1)
+        self.assertEqual(card.quit.text(), 'Quit')
+        # At the narrowest two-column width only icons fit.
+        width = 2 * max(window.cards[n].least_width(launcher.ICONS) for n in self.names)
+        self.size(width + launcher._SLIM_GAP + 2 * launcher._SLIM_MARGIN, window.minimumHeight())
+        self.assertEqual(window._columns, 2)
         self.assertEqual(window._tier, launcher.ICONS)
         self.assertEqual(card.quit.text(), '')
         self.assertFalse(card.quit.icon().isNull())

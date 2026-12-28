@@ -9,15 +9,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter, QPen, QPixmap, QRegion
+from PySide6.QtGui import QShortcut, QKeySequence, QColor, QFont, QFontMetricsF, QIcon, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import (QFileDialog, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel,
-                               QMenu, QProgressBar, QStyle, QStyleOption, QStyleOptionFrame,
+                               QMenu, QProgressBar, QLineEdit, QStackedWidget, QStyle, QStyleOption, QStyleOptionFrame,
                                QPushButton, QScrollArea, QSizePolicy, QSpacerItem, QToolButton, QVBoxLayout,
                                QWidget)
 
 from .. import __version__, win32
 from ..catalog import BY_NAME, SUITE, installed_exe
 from . import icons, suiteicons, theme
+from .home import Home, button
 from .petals import Petals
 from .sound import SoundToggle
 from .suitebloom import Blossom
@@ -151,6 +152,10 @@ class AppCard(QFrame):
     locate_clicked = Signal(str)
     page_clicked = Signal(str)
     check_clicked = Signal(str)
+    manage_clicked = Signal(str)
+    pin_clicked = Signal(str)
+    changed = Signal()
+    pinned = False
 
     def __init__(self, app):
         super().__init__()
@@ -197,9 +202,11 @@ class AppCard(QFrame):
         theme.on_restyle(self._more_icon)
         self.more.setPopupMode(QToolButton.InstantPopup)
         self.more.setCursor(Qt.PointingHandCursor)
-        self.more.setToolTip('More')
+        self.more.setToolTip('More options')
+        self.more.setAccessibleName(f'More options for {app.name}')
         self.menu = QMenu(self.more)
         self.more.setMenu(self.menu)
+        self.menu.aboutToShow.connect(self._update_pin)
         corner.addWidget(self.more, 0, Qt.AlignTop)
         self.held = QSpacerItem(0, _ICON, QSizePolicy.Fixed, QSizePolicy.Fixed)
         corner.addItem(self.held)       # as tall with no dot or ⋯, as while an app is installed
@@ -247,6 +254,7 @@ class AppCard(QFrame):
         self._exe = None
         self._state = CardState()
         self._shown = None              # the state last shown, and the colours it was shown in
+        self.show_state(self._state)
 
     # ---------------------------------------------------------------- how much of it shows
     def _slim_button_h(self) -> int:
@@ -404,7 +412,7 @@ class AppCard(QFrame):
         """A button's words, or its icon where there is room for only that."""
         button.setAccessibleName(words)
         if self._tier == ICONS:
-            ink = theme.ON_ACCENT if button.property('role') == 'primary' else theme.colors().text
+            ink = theme.primary_ink() if button.property('role') == 'primary' else theme.colors().text
             button.setText('')
             button.setIcon(suiteicons.icon(mark, ink, 16))
             button.setIconSize(QSize(16, 16))
@@ -452,6 +460,9 @@ class AppCard(QFrame):
         except RuntimeError:                        # the card is gone
             pass
 
+    def _update_pin(self):
+        self.pin_action.setText('Unpin from Home' if self.pinned else 'Pin to Home')
+
     def show_note(self, note: str, ms: int = 0) -> None:
         """A line under the name for a while (ms; 0 keeps it until the next): a check's outcome."""
         self._note = note
@@ -477,6 +488,7 @@ class AppCard(QFrame):
         self._menu_for = s.installed
         self._shown = shown
         self._state = s
+        self.changed.emit()
         self._show_icon(s.exe)
         self.version.setText(s.version or (s.latest if s.exe is None else ''))     # not here yet: the newest
         self._level_version()
@@ -533,6 +545,9 @@ class AppCard(QFrame):
             return
         self.menu.clear()
         self.menu.addAction('Check for updates', lambda: self.check_clicked.emit(self.app.name))
+        self.menu.addAction('Manage app', lambda: self.manage_clicked.emit(self.app.name))
+        self.pin_action = self.menu.addAction('Pin to Home')
+        self.pin_action.triggered.connect(lambda: self.pin_clicked.emit(self.app.name))
         self.menu.addAction('Release notes', lambda: self.page_clicked.emit(self.app.name))
         self.menu.addAction('Locate program…', lambda: self.locate_clicked.emit(self.app.name))
         if s.installed:
@@ -562,7 +577,7 @@ class _Morph(QWidget):
 
     def capture(self) -> None:
         """Picture the cards as they are, just before a change; the change plays once it is laid out."""
-        if self._pending or not self._window.isVisible() or not theme.motion_on():
+        if self._pending or not self._holder.isVisible() or not theme.motion_on():
             return
         self.finish()
         self._was = {card: (self._where(card), self._contents(card)) for card in self._cards.values()
@@ -601,7 +616,7 @@ class _Morph(QWidget):
 
     def _play(self) -> None:
         self._pending = False
-        if not self._was or not self._window.isVisible():
+        if not self._was or not self._holder.isVisible():
             self._was = {}
             return
         self._now = {card: self._contents(card) for card in self._cards.values() if card.isVisible()}
@@ -676,10 +691,8 @@ class _Morph(QWidget):
 
 
 class _CardsArea(QScrollArea):
-    """The cards, scrolled up and down only, and that only when a card has more to say than fits
-    (an install's progress, in the smallest window): the window keeps them in sight by showing less
-    of each. A pane of its own: straight in the window, their wrapped words gave it a least height
-    for each width, and Qt trimmed every drag to fit it."""
+    """Scroll vertically for narrow windows, long catalogs or extra status text.
+    The cards' wrapped labels must not constrain window resizing."""
 
     relaid = Signal()
 
@@ -734,6 +747,7 @@ class LauncherWindow(QWidget):
     uninstall_app = Signal(str)
     show_page = Signal(str)
     check_app = Signal(str)
+    manage_apps = Signal(str)
     update_hanami = Signal()
     check_updates = Signal()
     exe_chosen = Signal(str, str)
@@ -745,12 +759,17 @@ class LauncherWindow(QWidget):
         self.setWindowTitle('Hanami')
         self.setWindowIcon(icons.app_icon())
         self.setObjectName('launcher')
+        self.setFont(theme.font(10))
         theme.frost(self)
         # In place of the photo Settings has (the user's choice, 2026-12-22): a Somei Yoshino, and its petals falling
         self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), strength=(0.95, 0.62), dims=False, bed=False)
         self.petals = Petals(self)
         self.blossom.covered = self.petals._covered
-        theme.closes_on_escape(self)
+        self.setMinimumSize(560, 400)
+        self.resize(910, 520)
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.timeout.connect(self._refresh_views)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(_ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN)
         layout.setSpacing(16)
@@ -762,10 +781,32 @@ class LauncherWindow(QWidget):
 
         top = self.top = QHBoxLayout()
         top.setSpacing(12)
+        self.back = button('‹  Back', self.go_back)
+        self.back.hide()
+        top.addWidget(self.back)
         logo = QLabel()
         logo.setPixmap(icons.render_app_icon(40))
         top.addWidget(logo, 0, Qt.AlignVCenter)
-        top.addWidget(_serif('Hanami', 21), 1, Qt.AlignVCenter)
+        self.brand = _serif('Hanami', 21)
+        top.addWidget(self.brand, 0, Qt.AlignVCenter)
+        top.addStretch(1)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText('Search all apps    Ctrl+K')
+        self.search.setAccessibleName('Search all apps')
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(390)
+        self.search.setMinimumHeight(38)
+        self.search.setFont(theme.font(10))
+        self.search.setObjectName('search')
+        self.search_mark = self.search.addAction(suiteicons.icon('search', theme.colors().dim, 16),
+                                                 QLineEdit.LeadingPosition)
+        self.search_mark.triggered.connect(self._find)
+        self.search.textChanged.connect(self._search)
+        self.search.returnPressed.connect(self._open_match)
+        top.addWidget(self.search, 8)
+        top.addStretch(1)
+        QShortcut(QKeySequence('Ctrl+K'), self, activated=self._find)
+        QShortcut(QKeySequence('Escape'), self, activated=self.go_back)
         self.sound = SoundToggle()
         self.sound.chosen.connect(self.output_clicked)
         top.addWidget(self.sound, 0, Qt.AlignVCenter)
@@ -774,12 +815,37 @@ class LauncherWindow(QWidget):
         self._settings_icon()
         theme.on_restyle(self._settings_icon)
         self.settings.setToolTip('Settings')
+        self.settings.setAccessibleName('Settings')
         self.settings.setCursor(Qt.PointingHandCursor)
         self.settings.setFixedSize(38, 38)
         self.settings.clicked.connect(self.settings_clicked)
         top.addWidget(self.settings, 0, Qt.AlignVCenter)
         layout.addLayout(top)
 
+        self.pages = QStackedWidget()
+        self.pages.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        layout.addWidget(self.pages, 1)
+        self.catalog = QWidget()
+        self.category = 'All'
+        library = QVBoxLayout(self.catalog)
+        library.setContentsMargins(0, 0, 0, 0)
+        library.setSpacing(12)
+        filters = QHBoxLayout()
+        filters.setSpacing(6)
+        self.filters = {}
+        for title in ('All', 'Installed', 'Available', 'Updates'):
+            choice = button(title, lambda key=title: self.library(key))
+            choice.setCheckable(True)
+            filters.addWidget(choice)
+            self.filters[title] = choice
+        filters.addStretch()
+        self.manage = button('Manage apps', lambda: self.manage_apps.emit(''))
+        filters.addWidget(self.manage)
+        library.addLayout(filters)
+        self.no_results = QLabel()
+        self.no_results.setAlignment(Qt.AlignCenter)
+        library.addWidget(self.no_results, 1)
+        self.no_results.hide()
         holder = QWidget()
         holder.setObjectName('cards')
         stack = QVBoxLayout(holder)
@@ -797,18 +863,32 @@ class LauncherWindow(QWidget):
             card.page_clicked.connect(self.show_page)
             card.locate_clicked.connect(self._locate)
             card.check_clicked.connect(self.check_app)
+            card.manage_clicked.connect(self.manage_apps)
+            card.changed.connect(self._schedule_refresh)
+            card.pin_clicked.connect(lambda name: self.home.pin(name))
             theme.light_up(card, 18)
             self.cards[app.name] = card
             grid.addWidget(card, index // 2, index % 2)
         for column in (0, 1):
             grid.setColumnStretch(column, 1)
         self.grid = grid
+        self._columns = 2
         self._arranged = [app.name for app in SUITE]
         stack.addLayout(grid)          # no stretch under it: the rows share the height (_share_rows)
         self._share_rows()
         self.cards_area = _CardsArea(holder)
         self.cards_area.relaid.connect(self._fit)
-        layout.addWidget(self.cards_area, 1)
+        library.addWidget(self.cards_area, 1)
+        self.catalog_names = list(self._arranged)
+        self.home = Home(self)
+        self.pages.addWidget(self.home)
+        self.pages.addWidget(self.catalog)
+        self.previous_page = self.home
+        self._saved_search = ''
+        self._setting_query = False
+        self._return_manager = None
+        self._compact_size = None
+        self._schedule_refresh()
         self.morph = _Morph(self, holder, self.cards, self.cards_area)
         for card in self.cards.values():
             card.before_change = self.morph.capture
@@ -821,38 +901,167 @@ class LauncherWindow(QWidget):
         theme.restyle(self, self._style)
         self.show_hanami('')
 
+    def _schedule_refresh(self):
+        if not self._refresh_timer.isActive():
+            self._refresh_timer.start(0)
+
+    def _refresh_views(self):
+        self.home.refresh()
+        if self.pages.currentWidget() is self.catalog:
+            self._filter()
+
     def arrange(self, names: list[str]) -> None:
-        """Only these apps' cards, two to a row in the suite's order, with no gap where one is left
-        out (an app shown only once it is installed)."""
+        if self.catalog_names != names:
+            self.catalog_names = list(names)
+            self._schedule_refresh()
+
+    def _find(self):
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def _set_query(self, text):
+        # Let the line edit update its clear button without navigating away.
+        self._setting_query = True
+        try:
+            self.search.setText(text)
+        finally:
+            self._setting_query = False
+
+    def _search(self, text):
+        if self._setting_query:
+            return
+        if text.strip():
+            self.library(self.category if self.pages.currentWidget() is self.catalog else 'All')
+        elif self.pages.currentWidget() is self.catalog:
+            self._filter()
+
+    def _open_match(self):
+        if self.search.text().strip():
+            self._search(self.search.text())
+            if self._arranged:
+                self.home.launch(self._arranged[0])
+
+    def _filter(self):
+        query = self.search.text().strip().casefold()
+        found = []
+        for name in self.catalog_names:
+            state = self.cards[name]._state
+            if self.category == 'Installed' and not state.exe:
+                continue
+            if self.category == 'Available' and state.exe:
+                continue
+            if self.category == 'Updates' and not state.update:
+                continue
+            if query in name.casefold() or query in BY_NAME[name].description.casefold():
+                found.append(name)
+        if query:
+            found.sort(key=lambda n: (not n.casefold().startswith(query), query not in n.casefold()))
+        self.no_results.setVisible(not found)
+        self.no_results.setText('No matching apps. Try a different search.' if query else
+                                'No updates available.' if self.category == 'Updates' else 'No apps in this category.')
+        self.cards_area.setVisible(bool(found))
+        self._arrange_cards(found)
+
+    def library(self, category='All'):
+        self._return_manager = None
+        self.category = category
+        for key, button in self.filters.items():
+            button.setChecked(key == category)
+        self._page(self.catalog)
+        self._filter()
+        self.cards_area.verticalScrollBar().setValue(0)
+
+    def _page(self, widget):
+        if self.pages.currentWidget() is not widget:
+            self.morph.finish()
+            detail = widget not in (self.home, self.catalog)
+            if detail and self._compact_size is None:
+                self._compact_size = self.size()
+            self.setMinimumSize(widget.property('pageMinimum') if detail and widget.property('pageMinimum')
+                                else QSize(560, 400))
+            if not detail and self._compact_size is not None:
+                if self.size() == self._expanded_size:
+                    self.resize(self._compact_size)
+                self._compact_size = None
+            if detail:
+                self._expanded_size = self.size()
+            self.pages.setCurrentWidget(widget)
+        if widget.isHidden():
+            widget.show()
+        self.back.setVisible(widget is not self.home)
+        self.settings.setVisible(widget.objectName() != 'settings' or widget.property('appManager') is True)
+        self._fit()
+
+    def go_home(self):
+        self._return_manager = None
+        self.search.clear()
+        self._page(self.home)
+        self.layout().setContentsMargins(_ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN)
+        self._tier = None  # reapply library margins next time
+        self.home.refresh()
+
+    def go_back(self):
+        if self.pages.currentWidget() is self.home:
+            self.close()
+        elif self.pages.currentWidget() is self.catalog:
+            self.go_home()
+        elif self._return_manager is not None:
+            manager, self._return_manager = self._return_manager, None
+            self._page(manager)
+            self.manage_apps.emit(manager.name)
+        else:
+            self._set_query(self._saved_search)
+            self._page(self.previous_page)
+            self._refresh_views()
+
+    def show_detail(self, widget):
+        if self.pages.indexOf(widget) == -1:
+            self.pages.addWidget(widget)
+        current = self.pages.currentWidget()
+        if current in (self.home, self.catalog):
+            self.previous_page = current
+            self._saved_search = self.search.text()
+            self._set_query('')
+        elif current is not widget and current.property('appManager'):
+            self._return_manager = current
+        self._page(widget)
+
+    def _arrange_cards(self, names: list[str]) -> None:
+        """Keep results in catalog or search order, with no holes between them."""
         if names == self._arranged:
             return
         self.morph.capture()
         self._arranged = list(names)
+        self._layout_cards()
+        self._fit()
+
+    def _layout_cards(self):
+        names = self._arranged
+        self.grid.setColumnStretch(1, int(self._columns == 2))
         for card in self.cards.values():
             self.grid.removeWidget(card)
         for index, name in enumerate(names):
-            self.grid.addWidget(self.cards[name], index // 2, index % 2)
+            self.grid.addWidget(self.cards[name], *divmod(index, self._columns))
         for name, card in self.cards.items():
             card.setVisible(name in names)
         self._share_rows()
-        self._fit()
 
     def _share_rows(self) -> None:
         """Every row of cards an even share of the height, so the cards fill the window rather
         than leaving a band of empty glass under them (the user: "this looks weird")."""
-        rows = (len(self._arranged) + 1) // 2
+        rows = math.ceil(len(self._arranged) / self._columns)
         for row in range(max(rows, self.grid.rowCount())):
             self.grid.setRowStretch(row, 1 if row < rows else 0)
 
     # ---------------------------------------------------------------- showing less as it shrinks
     def _rows(self) -> list[list[AppCard]]:
         cards = [self.cards[name] for name in self._arranged]
-        return [cards[i:i + 2] for i in range(0, len(cards), 2)]
+        return [cards[i:i + self._columns] for i in range(0, len(cards), self._columns)]
 
     def _fit(self) -> None:
         """How much of each card shows: the most that keeps every card whole in this window. Worked
         out from the window's size alone, so what it chooses can't change what it would choose."""
-        if self._fitting or not self.isVisible():
+        if self._fitting or not self.isVisible() or self.pages.currentWidget() is not self.catalog:
             return
         self._fitting = True
         try:
@@ -860,30 +1069,34 @@ class LauncherWindow(QWidget):
             cards = [card for row in rows for card in row]
             if not cards:
                 return
-            chrome = self.top.sizeHint().height() + self.foot.sizeHint().height() + 2 * 16
-            self._hold_minimum(rows, cards, chrome)
-            tier = ICONS
+            minimum = 2 * max(card.least_width(ICONS) for card in cards) + _SLIM_GAP + 2 * _SLIM_MARGIN
+            columns = 1 if self.width() < minimum else 2
+            if columns != self._columns:
+                self._columns = columns
+                self._layout_cards()
+                rows = self._rows()
+            chrome = self.top.sizeHint().height() + self.foot.sizeHint().height() + 80
+            tier = WORDS if columns == 1 else ICONS
             for choice in TIERS:
                 margin = _SLIM_MARGIN if choice >= LINE else _ROOMY_MARGIN
                 gap = _SLIM_GAP if choice >= LINE else _ROOMY_GAP
-                width = (self.width() - 2 * margin - gap) // 2
+                width = (self.width() - 2 * margin - gap * (columns - 1)) // columns
                 room = self.height() - 2 * margin - chrome
                 tall = sum(max(c.height_for(choice, width) for c in row) for row in rows) + gap * (len(rows) - 1)
                 if tall <= room and all(c.least_width(choice) <= width for c in cards):
                     tier = choice
                     break
             self._show_tier(tier, cards)
+            # Keep a lone search result compact while leaving room for progress and errors.
+            height = _NO_LIMIT
+            if len(rows) <= 2:
+                width = max(1, (self.cards_area.viewport().width() - self.grid.spacing() * (columns - 1)) // columns)
+                height = sum(max(178, max(c.height_for(tier, width) for c in row)) for row in rows)
+                height += self.grid.spacing() * (len(rows) - 1)
+            self.cards_area.widget().setMaximumHeight(height)
             self._show_foot()
         finally:
             self._fitting = False
-
-    def _hold_minimum(self, rows, cards, chrome: int) -> None:
-        """The window goes no smaller than every card on one line, buttons as icons."""
-        width = 2 * max(c.least_width(ICONS) for c in cards) + _SLIM_GAP + 2 * _SLIM_MARGIN
-        height = (sum(max(c.slim_height() for c in row) for row in rows) + _SLIM_GAP * (len(rows) - 1)
-                  + 2 * _SLIM_MARGIN + chrome)
-        if (self.minimumWidth(), self.minimumHeight()) != (width, height):
-            self.setMinimumSize(width, height)
 
     def _show_tier(self, tier: int, cards: list) -> None:
         if tier != self._tier:
@@ -910,6 +1123,10 @@ class LauncherWindow(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.petals.place()
+        # At narrow widths the action remains in each card menu.
+        self.search.setPlaceholderText('Search all apps    Ctrl+K' if self.width() >= 680 else 'Search apps')
+        self.manage.setVisible(self.width() >= 650)
+        self.brand.setVisible(self.width() >= 680)
         self._fit()
         if self.morph.isVisible():
             self.morph.setGeometry(self.rect())
@@ -919,6 +1136,8 @@ class LauncherWindow(QWidget):
         self._fit()
 
     def _settings_icon(self) -> None:
+        self.search_mark.setIcon(suiteicons.icon('search', theme.colors().dim, 16))
+        self._schedule_refresh()
         self.settings.setIcon(suiteicons.icon('gear', theme.colors().text, 18))
         self.settings.setIconSize(QSize(18, 18))
 
@@ -975,7 +1194,14 @@ class LauncherWindow(QWidget):
 
     def _style(self) -> str:
         c = theme.colors()
-        return theme.card_style() + theme.panel_css('QFrame#card', 12) + f"""
+        tile = 'rgba(45,39,49,241)' if theme.is_dark() else 'rgba(255,255,255,245)'
+        hover = '#563b4a' if theme.is_dark() else '#fff0f5'
+        return theme.card_style() + theme.panel_css('QFrame#card', 16) + theme.panel_css('QFrame#notice', 16) + f"""
+            QLineEdit#search {{ background: {tile}; border-radius: 17px; padding: 3px 12px; }}
+            QPushButton#favorite {{ background: {tile}; border: 1px solid {theme.css(c.border)};
+                                    border-radius: 18px; padding: 0; }}
+            QPushButton#favorite:hover, QPushButton#favorite:focus {{ background: {hover}; border-color: {theme.ink()}; }}
+            QPushButton#favorite:pressed {{ background: {theme.css(c.chip)}; }}
             QWidget#launcher {{ background: {theme.css(c.card)}; }}
             QScrollArea#cards, QScrollArea#cards > QWidget, QWidget#cards {{ background: transparent; }}
             QToolButton#settingsButton {{ color: {c.text.name()}; padding: 0px; }}
@@ -983,7 +1209,7 @@ class LauncherWindow(QWidget):
             QPushButton[slim="true"] {{ padding: 0px; }}
         """
 
-    def _locate(self, name: str) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, f'Locate {name}', str(locate_start(name)), 'Programs (*.exe)')
+    def _locate(self, name: str, parent=None) -> None:
+        path, _ = QFileDialog.getOpenFileName(parent or self, f'Locate {name}', str(locate_start(name)), 'Programs (*.exe)')
         if path:
             self.exe_chosen.emit(name, path)
