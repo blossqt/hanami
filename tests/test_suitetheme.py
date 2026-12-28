@@ -1682,6 +1682,31 @@ class KeptDrawingTests(unittest.TestCase):
             app.processEvents()
             self._painted_like_its_style(window, what)
 
+    def test_bold_words_are_as_large_as_the_buttons_own(self):
+        window, _card, button, _box = self._window()
+        self.addCleanup(window.hide)
+        font = QFont(app.font())
+        font.setPointSizeF(font.pointSizeF() + 5)           # its own, not the app's
+        button.setFont(font)
+        window.setStyleSheet('QPushButton { background: rgba(255, 209, 220, 90); font-weight: 600; }')
+        self.assertIn(button, self._painted_like_its_style(window, 'bold'))
+
+    def test_a_card_scrolled_out_of_its_window(self):
+        window, card, *_ = self._window()
+        self.addCleanup(window.hide)
+        window.setStyleSheet(self.SHEET % (14, 8))
+        with mock.patch('traceback.print_exc') as told:
+            for y in (-60, -80, -150):
+                card.move(11, y)
+                self._painted_like_its_style(window, y)
+            told.assert_not_called()
+
+    def test_a_card_at_a_scale_of_ones_own_is_left_to_its_style(self):
+        window, card, *_ = self._window()
+        self.addCleanup(window.hide)
+        for ratio, kept in ((1.0, True), (1.1, False), (1.35, False)):
+            self.assertEqual(bool(suitetheme._draw_once(card, QFrame, ratio, 11 * ratio, 13 * ratio)), kept, ratio)
+
     def test_what_draws_nothing_or_fails_is_left_to_its_style(self):
         window, card, *_ = self._window()
         self.addCleanup(window.hide)
