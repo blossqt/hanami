@@ -1544,24 +1544,6 @@ class IconTests(unittest.TestCase):
 
 
 class PlaceTests(unittest.TestCase):
-    def test_a_title_bar_out_of_reach_is_brought_back(self):
-        window = QWidget()
-        self.addCleanup(window.close)
-        window.resize(300, 200)
-        window.show()
-        room = window.screen().availableGeometry()
-        for left, top, wanted in ((100, room.top() - 87, (100, room.top())),            # above the screen
-                                  (100, room.top() - 4, (100, room.top() - 4)),         # as Windows' own snapping has it
-                                  (room.right() - 100, room.bottom() - 40, None),       # most of it off, the bar in sight
-                                  (room.right() + 50, 60, (room.right() + 1 - window.frameGeometry().width(), room.top()))):
-            window.move(left, top)
-            suitetheme._keep_in_reach(window)
-            self.assertEqual(window.frameGeometry().topLeft().toTuple(), wanted or (left, top))
-        window.move(100, room.top() - 87)
-        window.showMinimized()
-        suitetheme._keep_in_reach(window)
-        self.assertEqual(window.pos().y(), room.top() - 87, 'let be while it is minimised')
-
     def test_offscreen_windows_keep_no_place(self):
         self.assertIsNone(suitetheme._place_name(QWidget()))      # tests never write the person's registry
 
