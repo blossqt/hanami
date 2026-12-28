@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import json
 from dataclasses import dataclass, field
 
@@ -42,12 +43,22 @@ class TrayHost(QObject):
         self.server.newConnection.connect(self._connected)
 
     def click(self, name: str, item_id: str) -> bool:
+        """False if the app has left."""
         member = self.members.get(name)
-        if member is None:
+        if member is None or member.socket.state() != QLocalSocket.ConnectedState:
             return False
-        member.socket.write((json.dumps({'t': 'click', 'id': item_id}) + '\n').encode('utf-8'))
-        member.socket.flush()
-        return True
+        if member.pid > 0:
+            try:
+                ctypes.windll.user32.AllowSetForegroundWindow(member.pid)   # or its window opens behind
+            except (AttributeError, OSError):
+                pass
+        return self._send(member.socket, {'t': 'click', 'id': item_id})
+
+    @staticmethod
+    def _send(socket: QLocalSocket, message: dict) -> bool:
+        written = socket.write((json.dumps(message) + '\n').encode('utf-8'))
+        socket.flush()
+        return written != -1
 
     def close(self) -> None:
         for member in list(self.members.values()):
@@ -95,6 +106,7 @@ class TrayHost(QObject):
             self._names[socket] = name
             self.members[name] = Member(name, int(message.get('pid') or 0),
                                         QIcon(pixmap) if not pixmap.isNull() else QIcon(), socket)
+            self._send(socket, {'t': 'welcome', 'clicks': True})     # an older app ignores it
             self.changed.emit()
             return
         member = self.members.get(self._names.get(socket, ''))

@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ['HANAMI_PIPE'] = 'hanami-tray-test'
@@ -25,6 +26,7 @@ sys.path.insert(0, str(ROOT / 'app'))
 from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtNetwork import QLocalSocket   # noqa: E402
 
+from hanami import host, suitelink            # noqa: E402
 from hanami.suitelink import SuiteLink        # noqa: E402
 
 MENU = [{'text': 'All quiet', 'enabled': False}, {'separator': True},
@@ -167,6 +169,93 @@ class LinkTest(unittest.TestCase):
                 hanami.wait(10)
             except subprocess.TimeoutExpired:
                 hanami.kill()
+
+
+class _Kernel:
+    """Stands in for kernel32 under the link: what is written is kept. stuck: a Hanami not reading."""
+
+    def __init__(self, stuck=False):
+        self.stuck, self.written, self.cancelled = stuck, [], False
+
+    def WriteFile(self, handle, data, size, got, overlapped):
+        self.written.append(json.loads(data.raw[:size]))
+        self.size = size
+        return True
+
+    def WaitForSingleObject(self, event, ms):
+        if not self.stuck or self.cancelled:
+            return 0
+        time.sleep(ms / 1000)
+        return 258                                              # WAIT_TIMEOUT
+
+    def CancelIoEx(self, handle, overlapped):
+        self.cancelled = True
+
+    def GetOverlappedResult(self, handle, overlapped, written, wait):
+        written._obj.value = 0 if self.cancelled else self.size
+        return not self.cancelled
+
+    def CreateEventW(self, *args):
+        return 1
+
+    def SetEvent(self, event):
+        return True
+
+    def CloseHandle(self, handle):
+        return True
+
+
+class WithoutAPipeTests(unittest.TestCase):
+    def session(self, kernel):
+        """One session in which the app says something and is stopped before it could be written."""
+        stop = threading.Event()
+
+        def up(_):
+            link.notify('Bye', 'last words')
+            stop.set()
+        with mock.patch.object(suitelink, '_kernel32', kernel):
+            link = SuiteLink('Testapp', on_state=up)
+            start = time.monotonic()
+            link._session(1, stop)
+            return time.monotonic() - start
+
+    def test_what_is_queued_is_written_after_stop(self):
+        kernel = _Kernel()
+        self.session(kernel)
+        self.assertEqual([m['t'] for m in kernel.written], ['hello', 'notify'])
+
+    def test_a_hanami_that_isnt_reading_holds_up_quitting_for_half_a_second_at_most(self):
+        kernel = _Kernel(stuck=True)
+        self.assertLess(self.session(kernel), 0.5)
+        self.assertTrue(kernel.cancelled)
+
+    def test_hanami_says_it_passes_clicks_and_a_click_for_one_that_left_fails(self):
+        qt = QCoreApplication.instance() or QCoreApplication([])
+        tray = host.TrayHost()
+        self.addCleanup(tray.close)
+        socket = QLocalSocket()
+        socket.connectToServer('hanami-tray-test')
+        self.assertTrue(socket.waitForConnected(1000))
+        socket.write(json.dumps({'t': 'hello', 'app': 'Testapp', 'pid': 4321}).encode() + b'\n')
+
+        def pump(check):
+            return wait(lambda: qt.processEvents() or check(), 5)
+        pump(lambda: socket.canReadLine())
+        welcome = bytes(socket.readLine())
+        self.assertEqual(json.loads(welcome), {'t': 'welcome', 'clicks': True})
+        link = SuiteLink('Testapp')
+        link._received(welcome.strip())
+        self.assertTrue(link.passes_clicks)
+
+        order = []
+        windll = mock.MagicMock()
+        windll.user32.AllowSetForegroundWindow.side_effect = lambda pid: order.append(pid)
+        with mock.patch.object(host.ctypes, 'windll', windll, create=True):
+            self.assertTrue(tray.click('Testapp', 'open'))
+        self.assertEqual(order, [4321])
+        socket.disconnectFromServer()
+        pump(lambda: 'Testapp' not in tray.members)
+        self.assertFalse(tray.click('Testapp', 'open'))
 
 
 if __name__ == '__main__':

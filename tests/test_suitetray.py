@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ['HANAMI_PIPE'] = 'hanami-tray-test'
@@ -105,6 +106,23 @@ class SuiteTrayTest(unittest.TestCase):
         finally:
             if hanami.poll() is None:
                 hanami.kill()
+
+
+class OldHanamiTest(unittest.TestCase):
+    def test_a_card_to_be_clicked_is_the_apps_own_until_hanami_says_clicks_come_back(self):
+        tray = SuiteTray('Trayapp', icons.app_icon())
+        self.addCleanup(tray.stop)
+        tray.toasts = mock.Mock()
+        tray._link.stop()                                   # a stand-in for the link from here
+        tray._link = link = mock.Mock(connected=True, passes_clicks=False)
+        self.assertTrue(tray.notify('Ready', 'photo.png', click='open', button='Open'))
+        link.notify.assert_not_called()
+        self.assertEqual(tray.toasts.later.call_args.kwargs['action'][0], 'Open')
+        self.assertTrue(tray.notify('Hello'))               # nothing to click: Hanami's card
+        link.passes_clicks = True
+        tray.notify('Ready', click='open')
+        self.assertEqual(link.notify.call_count, 2)
+        self.assertEqual(tray.toasts.later.call_count, 1)
 
 
 if __name__ == '__main__':

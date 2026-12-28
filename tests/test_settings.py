@@ -123,7 +123,7 @@ class StartupWorkTests(unittest.TestCase):
     def test_speeds_only_update_the_tooltip_and_items_only_update_the_menu(self):
         from unittest import mock
         host = self.c.host
-        socket = object()
+        socket = mock.Mock()
         changed, menu = mock.Mock(), mock.Mock()
         host.changed.connect(changed)
         host.menu_changed.connect(menu)
@@ -534,11 +534,17 @@ class GameTests(_Controlled):
             card.clicked()
             self.assertEqual(click.call_args_list, [mock.call('Grabbit', 'open-clip')] * 2)
 
-    def test_a_click_for_an_app_that_has_left_does_nothing(self):
+    def test_a_click_for_an_app_that_has_left_opens_it(self):
+        from unittest import mock
         self.controller._notified('Grabbit', 'Clip.mp4', 'Finished', {'click': 'open-clip'})
         card = self.controller.toasts._toasts[-1]
         self.assertIsNone(card.action, 'no words for a button, so none')
-        self.assertFalse(card.clicked())
+        with mock.patch.object(self.controller, 'open_app') as opened:
+            card.clicked()
+            opened.assert_called_once_with('Grabbit')
+            opened.reset_mock()
+            self.controller._click_app('Grabbit', 'quit')           # it is gone already
+            opened.assert_not_called()
 
     def test_there_is_no_games_page_nor_animations_switch(self):
         window = SettingsWindow([], False, (True, True, False))
@@ -963,6 +969,11 @@ class AppManagementTests(_Controlled):
             c._check_failures.add('Grabbit')
             c._manage_action('Grabbit', 'repair')
             install.assert_not_called()
+            c._check_failures.clear()
+            question.side_effect = lambda *a: c.jobs.__setitem__('Grabbit', object()) or True
+            c._manage_action('Grabbit', 'repair')
+            install.assert_not_called()                             # a job began while it asked
+            c.jobs.clear()
 
     def test_uninstall_asks_first(self):
         from unittest import mock
@@ -978,6 +989,12 @@ class AppManagementTests(_Controlled):
             c.uninstall_app('Grabbit')
             go.assert_called_once()
             c.jobs.clear()
+            go.reset_mock()
+            begun = object()
+            question.side_effect = lambda *a: c.jobs.__setitem__('Grabbit', begun) or True
+            c.uninstall_app('Grabbit')
+            go.assert_not_called()                                  # one began while it asked
+            self.assertIs(c.jobs.pop('Grabbit'), begun)
 
     def test_locating_a_second_copy_keeps_the_original_record_separate(self):
         from unittest import mock
@@ -2358,7 +2375,7 @@ class WindowThreadTests(_Controlled):
         from unittest import mock
         from PySide6.QtCore import QPoint
         controller = self.controller
-        host, menu, first, again = controller.host, controller._menu, object(), mock.Mock()
+        host, menu, first, again = controller.host, controller._menu, mock.Mock(), mock.Mock()
         items = [{'id': 'pause', 'text': 'Pause all', 'checkable': True, 'checked': False}]
 
         def shown():

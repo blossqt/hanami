@@ -878,9 +878,14 @@ class Controller(QObject):
         member = self.host.members.get(app)
         icon = member.icon if member is not None and not member.icon.isNull() else icons.app_icon()
         click, button = more.get('click'), more.get('button')
-        go = (lambda: self.host.click(app, click)) if click else None
+        go = (lambda: self._click_app(app, click)) if click else None
         self._say(title or app, body, icon, error=bool(more.get('error')),
                   action=(button, go) if button and go else None, clicked=go)
+
+    def _click_app(self, name: str, item_id: str) -> None:
+        """Pass a click back to an app. One that has quit since is opened instead."""
+        if not self.host.click(name, item_id) and item_id != 'quit' and name in catalog.BY_NAME:
+            self.open_app(name)
 
     def _say(self, title: str, body: str, icon: QIcon, **more) -> None:
         """A card in the corner, kept back while a full-screen game is in front."""
@@ -1991,6 +1996,8 @@ class Controller(QObject):
             parent = self.manager if self.manager and self.manager.isVisible() else self.window
             if not ask_first(parent, f'Uninstall {name}?', 'Its settings and saved files are kept.', 'Uninstall'):
                 return
+            if name in self.jobs or not self.settings.installed(name):     # one began while it asked
+                return
         job = self.jobs[name] = _Job(name, 'uninstall')
         self._when_quit(job, self._remove)
 
@@ -2275,7 +2282,7 @@ class Controller(QObject):
                 font.setBold(True)
                 action.setFont(font)
             if isinstance(item_id, str):
-                action.triggered.connect(lambda _=False, n=member.name, i=item_id: self.host.click(n, i))
+                action.triggered.connect(lambda _=False, n=member.name, i=item_id: self._click_app(n, i))
             menu.addAction(action)
 
     def _tray_clicked(self, reason) -> None:
@@ -2413,7 +2420,7 @@ class Controller(QObject):
                             'Your settings and saved files stay.', 'Repair')
             # A release check or automatic update may finish during the question.
             current = self.card_state(name)
-            if (yes and current.exe == state.exe and self._source(name, current) == source
+            if (yes and name not in self.jobs and current.exe == state.exe and self._source(name, current) == source
                     and current.version == current.latest == state.version and name not in self._check_failures
                     and not self._checking and name not in self._checking_apps):
                 self.install_app(name, repair=True)

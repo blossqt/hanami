@@ -17,7 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QFontMetrics, QMouseEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton  # noqa: E402
+import shiboken6  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton, QWidget  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -147,6 +149,73 @@ class CardTests(unittest.TestCase):
             self.assertEqual(self.stack.titles(), ['Hanami'])
             self.stack._game_changed(False)
             self.assertEqual(self.stack.titles(), ['Hanami'], 'told once')
+
+    def test_after_a_game(self):
+        with mock.patch.object(theme, 'quiet_now', lambda: True), \
+                mock.patch.object(theme, 'on_game', lambda callback: None):
+            self.stack.later('Grabbit', 'broken.iso failed', error=True)
+            self.stack.later('Ready', 'photo.png', action=('Show in folder', lambda: None))
+            for n in range(9):
+                self.stack.later('Grabbit', f'file{n}.iso is done')
+        self.assertTrue(self.stack.busy)
+        self.stack._game_changed(False)
+        cards = self.stack._toasts
+        self.assertEqual([c.title for c in cards], ['and 6 more while you played', 'Grabbit', 'Ready',
+                                                     'Grabbit', 'Grabbit', 'Grabbit'])
+        self.assertEqual([c.detail for c in cards[3:]], [f'file{n}.iso is done' for n in (6, 7, 8)])
+        self.assertIn('Grabbit: file0.iso is done', cards[0].detail)
+        # only the one in front counts down; those behind start as they come to the front
+        self.assertEqual([c._timer.isActive() for c in cards], [False] * 5 + [True])
+        front, behind = cards[-1], cards[-2]
+        front.close_toast()
+        QTest.qWait(400)
+        self.assertTrue(behind._timer.isActive())
+
+    def test_busy_until_the_last_card_has_gone(self):
+        idle = []
+        self.stack.idle.connect(lambda: idle.append(self.stack.busy))
+        self.assertFalse(self.stack.busy)
+        for n in range(suitetoast.MOST + 2):            # the oldest sent away on the way: not idle
+            self.stack.show(f'Card {n}')
+        self.assertEqual((self.stack.busy, idle), (True, []))
+        self.stack.close_all()
+        self.assertEqual((self.stack.busy, idle), (False, [False]))
+
+    def question(self, *args, press, **kwargs) -> int:
+        def answer():
+            press(next(w for w in app.topLevelWidgets() + app.allWidgets()
+                       if isinstance(w, suitetoast.Question) and w.isVisible()))
+        QTimer.singleShot(50, answer)
+        return suitetoast.choose(*args, **kwargs)
+
+    def test_enter_presses_the_button_tab_is_on(self):
+        def press(box):
+            self.assertEqual(box.windowModality(), Qt.ApplicationModal)
+            box.buttons[1].setFocus()
+            QTest.keyClick(box.buttons[1], Qt.Key_Return)
+            box.reject() if box.isVisible() else None
+        self.assertEqual(self.question(None, 'Delete it?', '', ['Cancel', 'Delete'], press=press), 1)
+
+    def test_a_long_name_breaks_and_keeps_its_ending(self):
+        name = 'a' * 250 + '-the-end.iso'
+        short = 'b' * 90 + '.txt'
+
+        def press(box):
+            words = next(w for w in box.findChildren(QLabel) if w.accessibleName().startswith('Remove '))
+            self.assertEqual(words.text(), f'Remove {name} and {short}?')
+            drawn = QLabel.text(words).replace('\u200b', '')
+            self.assertIn('…', drawn)
+            self.assertIn('-the-end.iso and ' + short, drawn)
+            self.assertLessEqual(words.minimumSizeHint().width(), suitetoast.BOX - 48)
+            box.reject()
+        self.question(None, 'Remove?', f'Remove {name} and {short}?', ['Cancel', 'Remove'], press=press)
+
+    def test_the_window_destroyed_under_a_question(self):
+        parent = QWidget()
+        tick = QCheckBox('Also delete the files')
+        answered = self.question(parent, 'Remove?', '', ['Cancel', 'Remove'], extra=tick,
+                                 press=lambda box: shiboken6.delete(parent))
+        self.assertEqual(answered, 0)
 
     def test_two_lines_fit(self):
         metrics = QFontMetrics(theme.font(9))
