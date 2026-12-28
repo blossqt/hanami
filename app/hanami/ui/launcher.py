@@ -798,7 +798,7 @@ class LauncherWindow(QWidget):
         self.search.setMinimumHeight(38)
         self.search.setFont(theme.font(10))
         self.search.setObjectName('search')
-        self.search_mark = self.search.addAction(suiteicons.icon('search', theme.colors().dim, 16),
+        self.search_mark = self.search.addAction(suiteicons.icon('search', theme.soft_text(), 16),
                                                  QLineEdit.LeadingPosition)
         self.search_mark.triggered.connect(self._find)
         self.search.textChanged.connect(self._search)
@@ -1136,7 +1136,7 @@ class LauncherWindow(QWidget):
         self._fit()
 
     def _settings_icon(self) -> None:
-        self.search_mark.setIcon(suiteicons.icon('search', theme.colors().dim, 16))
+        self.search_mark.setIcon(suiteicons.icon('search', theme.soft_text(), 16))
         self._schedule_refresh()
         self.settings.setIcon(suiteicons.icon('gear', theme.colors().text, 18))
         self.settings.setIconSize(QSize(18, 18))
@@ -1194,9 +1194,18 @@ class LauncherWindow(QWidget):
 
     def _style(self) -> str:
         c = theme.colors()
-        tile = 'rgba(45,39,49,241)' if theme.is_dark() else 'rgba(255,255,255,245)'
-        hover = '#563b4a' if theme.is_dark() else '#fff0f5'
-        return theme.card_style() + theme.panel_css('QFrame#card', 16) + theme.panel_css('QFrame#notice', 16) + f"""
+        dark = theme.is_dark()
+        glass = ''
+        if theme.glass_on():        # see-through, as the library's cards are (the user's wish, 2026-12-28)
+            # in light mode a little thicker, as dark words there may lie on the flower's dark branch
+            tile = theme.css(theme.panel_fill()) if dark else 'rgba(255,255,255,112)'
+            hover = 'rgba(255,205,220,46)' if dark else 'rgba(255,228,237,140)'
+            glass = theme.glass_buttons() + \
+                f'QLineEdit#search {{ placeholder-text-color: {theme.css(theme.soft_text())}; }}'
+        else:
+            tile = 'rgba(45,39,49,241)' if dark else 'rgba(255,255,255,245)'
+            hover = '#563b4a' if dark else '#fff0f5'
+        return theme.card_style() + theme.panel_css('QFrame#card', 16) + theme.panel_css('QFrame#notice', 16) + glass + f"""
             QLineEdit#search {{ background: {tile}; border-radius: 17px; padding: 3px 12px; }}
             QPushButton#favorite {{ background: {tile}; border: 1px solid {theme.css(c.border)};
                                     border-radius: 18px; padding: 0; }}

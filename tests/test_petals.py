@@ -4,6 +4,7 @@ r"""The petals behind the cards of Hanami's window: when they fall, and what the
 """
 
 import os
+import re
 import sys
 import tempfile
 import time
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 qt = QApplication.instance() or QApplication([])
 
-from hanami.ui import petals, theme  # noqa: E402
+from hanami.ui import petals, suitetheme, theme  # noqa: E402
 from hanami.ui.launcher import LauncherWindow  # noqa: E402
 
 IN_FRONT = petals.win32.in_front    # the real one, stood in for below
@@ -267,6 +268,21 @@ class PetalsTest(unittest.TestCase):
 
     def test_a_window_that_is_not_there_is_not_in_front(self):
         self.assertFalse(IN_FRONT(1))
+
+    def test_on_glass_home_is_see_through(self):
+        """The flower shows through the pinned apps, the search box and the plain buttons."""
+        with mock.patch.object(theme, 'glass_on', lambda: True), \
+                mock.patch.object(suitetheme, 'glass_on', lambda: True):
+            for dark in (False, True):
+                with mock.patch.object(theme, 'is_dark', lambda: dark), \
+                        mock.patch.object(suitetheme, 'is_dark', lambda: dark):
+                    sheet = self.window._style()
+                for part in ('QLineEdit#search', 'QPushButton#favorite', 'QPushButton'):
+                    fills = re.findall(re.escape(part) + r' \{\s*background: (?:rgba\([^)]*,\s*(\d+)\)|#(\w\w)\w{6};)', sheet)
+                    self.assertTrue(fills, (part, dark))
+                    alpha = int(fills[-1][0] or str(int(fills[-1][1], 16)))
+                    self.assertLess(alpha, 128, (part, dark))
+        self.assertEqual(theme.glass_buttons(), '')
 
 
 if __name__ == '__main__':
