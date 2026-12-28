@@ -38,6 +38,16 @@ class BarTests(unittest.TestCase):
         self.addCleanup(bar.deleteLater)
         return bar
 
+    def test_tab_goes_left_to_right(self):
+        bar = self.make()
+        added = [bar.add(QPushButton('One')), bar.add(QPushButton('Two'))]
+        order, at = [], bar.back_button
+        for _ in range(12):
+            at = at.nextInFocusChain()
+            if at in added or at in (bar.hanami_button, bar.settings_button):
+                order.append(at)
+        self.assertEqual(order[:4], added + [bar.hanami_button, bar.settings_button])
+
     def test_words_are_centred_and_settings_swaps_the_buttons(self):
         bar = self.make()
         new = bar.add(QPushButton('New'))
