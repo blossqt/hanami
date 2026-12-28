@@ -71,7 +71,9 @@ holds one icon however many of them are running:
     Open Hanami
     Quit Hanami
 
-Their notifications come from the blossom too. Quit Hanami (or don't start it)
+Their news shows as cards in the corner of the screen, with the app's icon, in one
+stack; a click on a card goes back to the app. Cards wait while a full-screen game
+is in front. Quit Hanami (or don't start it)
 and each app shows its own icon again; start Hanami later and they fold back in.
 
 Keytap and Dropshift can also leave the tray altogether: untick **Show … in

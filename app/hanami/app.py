@@ -7,8 +7,8 @@ Hanami also installs and updates them, from their signed GitHub releases
 (audio.py, ui/sound.py), the edge panel that slides out at the screen's edge
 with the apps, what is pinned to it, the PC's stats, the sound button and the
 microphone's (ui/panel.py, ui/pins.py, stats.py), noise suppression for the
-microphone (voice.py, through VB-CABLE), and holds the apps' notifications back
-while a full-screen game is in front (suitetheme's on_game).
+microphone (voice.py, through VB-CABLE), and shows the apps' news as cards in the
+corner (ui/suitetoast.py), held back while a full-screen game is in front.
 
 Hanami updates itself too, when a newer Hanami is out (installer.py: the new
 version is checked beside this one, then finishes the update itself -
@@ -33,7 +33,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QSettings, QSignalBlocker, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QFont, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import (APP_NAME, __version__, audio, brightness, catalog, early, feel, installer, releases, sensors, suitelog,
                suiteocr, voice, win32)
@@ -46,6 +46,7 @@ from .ui.screentext import ScreenText
 from .ui.panel import BUTTONS, PAGES, SENSITIVITY, SENSITIVITY_LIMITS, TAB_LIMITS, TAB_LOOK, EdgePanel
 from .ui.settings import SettingsWindow, glyph_font
 from .ui.sound import HEADPHONES, SPEAKER, SoundPopup, sounds_like_headphones
+from .ui.suitetoast import ToastStack, ask as ask_first, tell
 
 SERVER_NAME = os.environ.get('HANAMI_INSTANCE') or f'hanami-{os.environ.get("USERNAME", "user")}'
 APP_ID = 'Suite.Hanami'
@@ -58,7 +59,6 @@ QUIT_WAIT = 20                   # seconds an app gets to quit before an update
 STARTING_FOR = 20                # longest an app's card says "Starting…", for one that never comes up
 SOUND_HOTKEY = 'Ctrl+Alt+S'      # switches the sound output, until another is chosen
 TEXT_HOTKEY = 'Ctrl+Alt+T'       # copy text from the screen (ui/screentext.py)
-HELD_MOST = 6                    # notifications kept back during a game, at most (the latest)
 PROGRESS_EVERY = 0.1             # seconds between an install's progress shown on its card
 HAND_OVER_EVERY = 30             # seconds between looks at whether Hanami may restart into its update
 LEFTOVER_TRIES = 5, 3            # tries at clearing an update's leftovers away, seconds apart
@@ -683,7 +683,7 @@ class Controller(QObject):
         self._staged_self: Path | None = None
         self._hand_over_timer = QTimer(self, interval=HAND_OVER_EVERY * 1000)
         self._hand_over_timer.timeout.connect(self._try_hand_over)
-        self._held: list[tuple[str, str, QIcon]] = []     # notifications kept back while a game is in front
+        self.toasts = ToastStack(icons.render_app_icon(20))     # the cards in the corner
         early.mark('audio watched')
         self._make_tray()
         self._listen()
@@ -745,11 +745,11 @@ class Controller(QObject):
         if reopen:
             QTimer.singleShot(0, lambda: self._reopen(reopen))
         if updated:
-            self._say('Hanami', f'Hanami updated to {updated}.', icons.app_icon(), 4000)
+            self._say('Hanami', f'Hanami updated to {updated}.', icons.app_icon())
             win32.icon_changed(Path(sys.executable), win32.start_menu() / 'Hanami.lnk')
         elif failed:
             self._say('Hanami', f'Hanami did not update to {failed}. Some of its files were in use.',
-                      icons.app_icon(), 6000)
+                      icons.app_icon())
         self._clear_leftovers()
         self._clear_stale()                         # here, before anything can start a download
         threading.Thread(target=self._sweep, name='hanami-sweep', daemon=True).start()
@@ -812,7 +812,7 @@ class Controller(QObject):
         # PySide6 6.11 answers only whether it started, though its stubs still say (started, pid).
         started = result[0] if isinstance(result, tuple) else bool(result)
         if not started:
-            self._say('Hanami', f'{name} did not start.', icons.app_icon(), 5000)
+            self._say('Hanami', f'{name} did not start.', icons.app_icon())
         elif not self.is_running(name):
             # Its card says so until it is seen running (_refresh), or for STARTING_FOR at most.
             self._starting[name] = time.monotonic() + STARTING_FOR
@@ -871,30 +871,25 @@ class Controller(QObject):
         self._update_tray()
         self._update_window()
 
-    def _notified(self, app: str, title: str, body: str) -> None:
+    def _notified(self, app: str, title: str, body: str, more: dict | None = None) -> None:
+        """An app's news, as a card with its icon. A click id it gave goes back to it, from the card
+        and from its button. If the app has left by then, the click does nothing."""
+        more = more or {}
         member = self.host.members.get(app)
         icon = member.icon if member is not None and not member.icon.isNull() else icons.app_icon()
-        self._say(title or app, body, icon, 5000)
+        click, button = more.get('click'), more.get('button')
+        go = (lambda: self.host.click(app, click)) if click else None
+        self._say(title or app, body, icon, error=bool(more.get('error')),
+                  action=(button, go) if button and go else None, clicked=go)
 
-    def _say(self, title: str, body: str, icon: QIcon, msecs: int = 5000) -> None:
-        """A notification from the tray - kept back while a full-screen game is in front."""
-        if theme.quiet_now():
-            self._held = (self._held + [(title, body, icon)])[-HELD_MOST:]
-            return
-        self.tray.showMessage(title, body, icon, msecs)
+    def _say(self, title: str, body: str, icon: QIcon, **more) -> None:
+        """A card in the corner, kept back while a full-screen game is in front."""
+        self.toasts.later(title, body, logo=icon.pixmap(40, 40), **more)
 
     def _game_changed(self, quiet: bool) -> None:
-        """A full-screen game came to the front, or left it: what was kept back meanwhile is told
-        now, together, and updates waiting on it go in."""
-        if quiet:
-            return
-        held, self._held = self._held, []
-        if len(held) == 1:
-            self.tray.showMessage(*held[0], 6000)
-        elif held:
-            lines = [f'{title}: {body}' if body else title for title, body, _ in held[-4:]]
-            self.tray.showMessage(f'{len(held)} notifications', '\n'.join(lines), icons.app_icon(), 8000)
-        self._auto_update()
+        """A full-screen game was left: updates waiting on it go in. (The cards tell themselves.)"""
+        if not quiet:
+            self._auto_update()
 
     # ------------------------------------------------------------------ sound
 
@@ -1702,7 +1697,7 @@ class Controller(QObject):
                     then = (f'It installs when {app.name} closes.' if self.settings.auto_update
                             else 'Open Hanami to update it.')
                     self._say('Hanami', f'{app.name} {self.latest[app.name].version} is available. {then}',
-                              icons.app_icon(), 6000)
+                              icons.app_icon())
         self._update_window()
         self._show_checked()
         self._show_voice_module()
@@ -1798,7 +1793,7 @@ class Controller(QObject):
     def _hanami_staged(self, staged, problem: str) -> None:
         if staged is None:
             if self._self_update_asked:
-                self._say('Hanami', problem, icons.app_icon(), 6000)
+                self._say('Hanami', problem, icons.app_icon())
             # (cut off, it is tried again at the next look for updates, and goes on from there)
             self._self_update_failed = '' if self._self_update_offline else self._self_update or ''
             self._self_update_offline = False
@@ -1993,11 +1988,8 @@ class Controller(QObject):
         if name in self.jobs or not self.settings.installed(name):
             return
         if ask:
-            answer = QMessageBox.question(
-                self.manager if self.manager and self.manager.isVisible() else self.window, 'Hanami',
-                f'Uninstall {name}?\n\nIts settings and saved files are kept.', QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No)
-            if answer != QMessageBox.Yes:
+            parent = self.manager if self.manager and self.manager.isVisible() else self.window
+            if not ask_first(parent, f'Uninstall {name}?', 'Its settings and saved files are kept.', 'Uninstall'):
                 return
         job = self.jobs[name] = _Job(name, 'uninstall')
         self._when_quit(job, self._remove)
@@ -2200,7 +2192,7 @@ class Controller(QObject):
             self.settings.record_activity(name, f'{event} {version}')
             message = {'install': f'{name} {version} is installed.', 'repair': f'{name} {version} was repaired.',
                        'update': f'{name} updated to {version}.'}
-            self._say('Hanami', message[job.kind], icons.app_icon(), 4000)
+            self._say('Hanami', message[job.kind], icons.app_icon())
             if job.restart and not DEV:
                 # A new install opens; an update starts again in the tray, as it was (the user's wish)
                 self.open_app(name, startup=job.kind != 'install')
@@ -2416,13 +2408,12 @@ class Controller(QObject):
         elif action == 'windows' and source == 'setup':
             QDesktopServices.openUrl(QUrl('ms-settings:appsfeatures'))
         elif action == 'repair' and source in ('hanami', 'setup') and state.version and state.latest == state.version:
-            answer = QMessageBox.question(
-                self.manager, f'Repair {name}', f'Download a fresh copy of {name} {state.version}?\n\n'
-                'Hanami will close the app and replace its program files. Your settings and saved files will stay.',
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            yes = ask_first(self.manager, f'Repair {name}?',
+                            f'Hanami downloads {name} {state.version} again, closes it and replaces its program files. '
+                            'Your settings and saved files stay.', 'Repair')
             # A release check or automatic update may finish during the question.
             current = self.card_state(name)
-            if (answer == QMessageBox.Yes and current.exe == state.exe and self._source(name, current) == source
+            if (yes and current.exe == state.exe and self._source(name, current) == source
                     and current.version == current.latest == state.version and name not in self._check_failures
                     and not self._checking and name not in self._checking_apps):
                 self.install_app(name, repair=True)
@@ -2841,7 +2832,7 @@ def main(argv: list[str] | None = None) -> int:
     early.mark('Controller made')
     QTimer.singleShot(0, lambda: early.mark('ready'))
     if not controller.host.listening:
-        QMessageBox.warning(None, 'Hanami', 'The suite tray icon is not available. Each app shows its own tray icon.')
+        tell(None, 'The suite tray icon is not available', 'Each app shows its own tray icon.')
     code = app.exec()
     controller.settings.sync()
     return theme.leave(code)        # a self-update waits for this process to end: it ends here

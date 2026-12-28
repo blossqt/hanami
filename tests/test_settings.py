@@ -290,7 +290,12 @@ class _Controlled(unittest.TestCase):
         self._dev, hanami.DEV = hanami.DEV, True
         self.controller = hanami.Controller(startup=False)
         self.told = []
-        self.controller.tray.showMessage = lambda title, body, icon, ms: self.told.append((title, body))
+        show = self.controller.toasts.show
+
+        def shown(title, detail='', **more):
+            self.told.append((title, detail))
+            return show(title, detail, **more)
+        self.controller.toasts.show = shown
 
     def settle_sound(self) -> None:
         """Until what was asked of the sound's own thread is done, and answered here."""
@@ -507,7 +512,7 @@ class GameTests(_Controlled):
         self.controller._notified('Keytap', 'Keytap', 'Locked')
         self.assertEqual(self.told, [], 'nothing over the game')
         self.game(False)                                                # the game is left
-        self.assertEqual(self.told, [('2 notifications', 'Clip.mp4: Finished\nKeytap: Locked')])
+        self.assertEqual(self.told, [('Clip.mp4', 'Finished'), ('Keytap', 'Locked')])
         self.controller._say('Hanami', 'Dropshift 0.2 is out.', icon)
         self.assertEqual(self.told[-1], ('Hanami', 'Dropshift 0.2 is out.'), 'and at once, after')
 
@@ -516,6 +521,24 @@ class GameTests(_Controlled):
         self.controller._notified('Grabbit', 'Clip.mp4', 'Finished')
         self.game(False)
         self.assertEqual(self.told, [('Clip.mp4', 'Finished')])
+
+    def test_a_click_on_an_apps_card_goes_back_to_the_app(self):
+        from unittest import mock
+        more = {'click': 'open-clip', 'button': 'Show in folder', 'error': True}
+        with mock.patch.object(self.controller.host, 'click') as click:
+            self.controller._notified('Grabbit', 'Clip.mp4', 'Finished', more)
+            card = self.controller.toasts._toasts[-1]
+            self.assertEqual((card.action[0], card.error), ('Show in folder', True))
+            self.assertIsNotNone(card.logo)
+            card.action[1]()
+            card.clicked()
+            self.assertEqual(click.call_args_list, [mock.call('Grabbit', 'open-clip')] * 2)
+
+    def test_a_click_for_an_app_that_has_left_does_nothing(self):
+        self.controller._notified('Grabbit', 'Clip.mp4', 'Finished', {'click': 'open-clip'})
+        card = self.controller.toasts._toasts[-1]
+        self.assertIsNone(card.action, 'no words for a button, so none')
+        self.assertFalse(card.clicked())
 
     def test_there_is_no_games_page_nor_animations_switch(self):
         window = SettingsWindow([], False, (True, True, False))
@@ -930,16 +953,31 @@ class AppManagementTests(_Controlled):
         c = self.controller
         state = hanami.CardState(exe=Path(sys.executable), version='2.0.0', installed=True, latest='2.0.0')
         with mock.patch.object(c, 'card_state', return_value=state), mock.patch.object(c, 'install_app') as install, \
-                mock.patch.object(hanami.QMessageBox, 'question', return_value=hanami.QMessageBox.No) as question:
+                mock.patch.object(hanami, 'ask_first', return_value=False) as question:
             c._manage_action('Grabbit', 'repair')
             install.assert_not_called()
-            question.return_value = hanami.QMessageBox.Yes
+            question.return_value = True
             c._manage_action('Grabbit', 'repair')
             install.assert_called_once_with('Grabbit', repair=True)
             install.reset_mock()
             c._check_failures.add('Grabbit')
             c._manage_action('Grabbit', 'repair')
             install.assert_not_called()
+
+    def test_uninstall_asks_first(self):
+        from unittest import mock
+        c = self.controller
+        with mock.patch.object(c.settings, 'installed', return_value=True), \
+                mock.patch.object(c, '_when_quit') as go, \
+                mock.patch.object(hanami, 'ask_first', return_value=False) as question:
+            c.uninstall_app('Grabbit')
+            go.assert_not_called()
+            self.assertEqual(question.call_args.args[1:], ('Uninstall Grabbit?',
+                                                           'Its settings and saved files are kept.', 'Uninstall'))
+            question.return_value = True
+            c.uninstall_app('Grabbit')
+            go.assert_called_once()
+            c.jobs.clear()
 
     def test_locating_a_second_copy_keeps_the_original_record_separate(self):
         from unittest import mock

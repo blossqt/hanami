@@ -28,7 +28,7 @@ class Member:
 class TrayHost(QObject):
     changed = Signal()                      # an app joined, was replaced, or left
     menu_changed = Signal()                 # only the submenu changed
-    notified = Signal(str, str, str)         # app, title, body
+    notified = Signal(str, str, str, dict)   # app, title, body, and what else it gave: click, button, error
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -111,7 +111,10 @@ class TrayHost(QObject):
                 self.menu_changed.emit()
         elif kind == 'notify':
             self.notified.emit(member.name, str(message.get('title') or '')[:200],
-                               str(message.get('body') or '')[:500])
+                               str(message.get('body') or '')[:500],
+                               {'click': str(message.get('click') or '')[:300],
+                                'button': str(message.get('button') or '')[:40],
+                                'error': message.get('error') is True})
 
     def _gone(self, socket: QLocalSocket) -> None:
         name = self._names.pop(socket, '')
