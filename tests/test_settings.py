@@ -227,7 +227,7 @@ class StartWithTests(unittest.TestCase):
             for answer in (True, (True, 4321), 'fail'):
                 Process.answer, asked[:] = answer, []
                 controller._start_chosen()
-                self.assertEqual(asked, [['--startup'], [], ['--no-window']], f'all three, answered {answer!r}')
+                self.assertEqual(asked, [['--startup'], ['--startup'], ['--no-window']], f'all three, answered {answer!r}')
             Process.answer, asked[:] = True, []
             controller.open_app('Homework Hub')                         # its Open button
             self.assertEqual(asked, [[]], 'opened by hand, it opens its window')
