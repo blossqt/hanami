@@ -38,6 +38,21 @@ TEST_KEY = r'Software\blossqt\SuiteThemeTest'
 suitetheme.game_in_front = lambda: False
 
 
+class FormLayoutTests(unittest.TestCase):
+    def test_label_is_level_with_a_tall_field(self):
+        from hanami.ui import suitesettings
+        panel = QWidget()
+        form = suitesettings.form()
+        label = suitetheme.Label('Language')
+        field = QLineEdit()
+        field.setFixedHeight(38)
+        form.addRow(label, field)
+        panel.setLayout(form)
+        panel.resize(400, 80)
+        form.activate()
+        self.assertLessEqual(abs(label.geometry().center().y() - field.geometry().center().y()), 1)
+
+
 class CentredTextTests(unittest.TestCase):
     """One line of text is centred by its letters, top to baseline, its descenders hanging below:
     not by its line's box (a pixel or two off by font) or its ink (a g lifted it) - the user,
@@ -777,6 +792,31 @@ class RimTests(unittest.TestCase):
         p.end()
         suitetheme._let_go(window)
         self.assertIsNone(getattr(window, '_suite_veiled', None))
+
+    def test_a_saved_tall_window_fits_its_monitor(self):
+        from PySide6.QtCore import QRect
+        window = QWidget()
+        window.setGeometry(-1550, -80, 1040, 1020)
+        area = QRect(-1600, 20, 1600, 820)
+        suitetheme._fit_saved_height(window, area)
+        self.assertEqual(window.width(), 1040)
+        self.assertEqual(window.frameGeometry().top(), area.top())
+        self.assertLessEqual(window.frameGeometry().bottom(), area.bottom())
+        before = window.geometry()
+        suitetheme._fit_saved_height(window, area)
+        self.assertEqual(window.geometry(), before)
+
+    def test_reopening_releases_the_temporary_glass_sooner(self):
+        window = QWidget()
+        shot = QPixmap(120, 80)
+        shot.fill(QColor('#334455'))
+        with mock.patch.object(suitetheme.QTimer, 'singleShot') as later:
+            suitetheme._bridge_from(window, shot)
+            cold = later.call_args.args[0]
+            suitetheme._let_go(window)
+            suitetheme._bridge_from(window, shot)
+            self.assertLess(later.call_args.args[0], cold)
+            self.assertLessEqual(later.call_args.args[0], 100)
 
     def test_its_glass_while_it_opens_comes_from_its_rims_shot(self):
         window = QWidget()
