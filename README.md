@@ -117,8 +117,8 @@ Google. **Esc** or a right-click closes without copying.
 It reads any text you can see - pictures, videos, apps that won't let you select - with Windows'
 own text recognition, on this PC: nothing is sent anywhere, and nothing read is kept. Windows
 reads the languages set up in Settings, Time & language; with Chinese, Japanese or Korean set up
-as well as English, both are read and put together. Settings > Screen text changes the hotkey or
-turns it off.
+as well as English, both are read and put together. Settings > Screen text changes the keyboard
+shortcut or turns it off.
 
 ## The edge panel
 

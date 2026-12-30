@@ -1,5 +1,6 @@
 """Hanami's settings: starting with Windows, the edge panel (its edge, its tab, what is pinned to
-it), the suite's appearance (light or dark), the sound-output hotkey, noise suppression, updates, and about Hanami.
+it), the suite's appearance (light or dark), the sound-output hotkey, noise suppression, updates,
+and about Hanami.
 
 The appearance is the whole suite's: what is chosen here is kept for every suite app
 (suitetheme.set_mode), and each one running takes it within seconds.
@@ -11,10 +12,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence
-from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QProgressBar,
-                               QPushButton, QSlider, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from .. import __version__, voice
 from ..catalog import SUITE
@@ -26,14 +26,43 @@ SOURCE = 'https://github.com/blossqt/hanami'
 
 UPDATE_CHOICES = {'install': 'Install', 'tell': 'Notify', 'off': 'Off'}
 UPDATE_LINES = {
-    'install': 'An app in use updates when it closes.',
-    'tell': '',
+    'install': 'Apps update automatically when closed.',
+    'tell': 'Hanami notifies you when updates are available.',
     'off': 'Updates are checked only on request. Hanami does not update itself.',
 }
 
 
 _label, _section, _switch, _indent, _Nav = (suitesettings.label, suitesettings.section, suitesettings.switch,
                                             suitesettings.indent, suitesettings.Nav)
+
+
+class _Elided(QLabel):
+    """A line cut with an ellipsis to the room it has, never pushing what is beside it out of view."""
+
+    def __init__(self, text: str, where=Qt.ElideRight, least: int = 48, **look):
+        super().__init__()
+        self._whole, self._where, self._least = text, where, least
+        self.setTextFormat(Qt.PlainText)
+        self.setFont(theme.font(look.get('size', suitesettings.BODY)))
+        if look.get('role'):
+            self.setProperty('role', look['role'])
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        self.setAccessibleName(text)
+        self.setToolTip(text)
+        self._cut()
+
+    def sizeHint(self) -> QSize:
+        return QSize(self.fontMetrics().horizontalAdvance(self._whole) + 2, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(min(self._least, self.sizeHint().width()), super().minimumSizeHint().height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._cut()
+
+    def _cut(self) -> None:
+        self.setText(self.fontMetrics().elidedText(self._whole, self._where, max(self._least, self.width())))
 
 
 class SettingsWindow(QWidget):
@@ -60,6 +89,8 @@ class SettingsWindow(QWidget):
     cable_asked = Signal(str)                       # VB-CABLE: 'install', 'remove' or 'rename' (its devices)
     voice_module_asked = Signal(str)                # the noise suppression module: 'install', 'remove', 'check' or 'update'
     check_now = Signal()
+    review_update = Signal(str)
+    update_closed = Signal()
     update_hanami_now = Signal()                    # put the newer Hanami in now, restarting it
     show_page = Signal(str)
     open_url = Signal(str)
@@ -87,10 +118,11 @@ class SettingsWindow(QWidget):
         frame = suitesettings.SettingsFrame(self, icons.render_app_icon(28))
         theme.restyle(self, lambda: suitesettings.style() + theme.glass_buttons())
         self.nav, self.pages = frame.nav, frame.pages
+        frame.picker.view().setAccessibleName(frame.picker.accessibleName())
         if embedded:
             self.layout().setContentsMargins(0, 0, 0, 0)
             self.setMinimumSize(0, 0)
-            self.setProperty('pageMinimum', QSize(840, 670))
+            self.setProperty('pageMinimum', QSize(560, 400))
         else:
             self.pages.currentChanged.connect(self.blossom.turned)
         made = [self._general(start_with, starts_with_windows),
@@ -257,7 +289,7 @@ class SettingsWindow(QWidget):
                              wrap=True))
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.sensors_status = _label('')
+        self.sensors_status = _label('', wrap=True)
         row.addWidget(self.sensors_status, 1)
         self.sensors_install = QPushButton('Install')
         self.sensors_install.clicked.connect(lambda: self.sensors_asked.emit('--install'))
@@ -316,6 +348,7 @@ class SettingsWindow(QWidget):
         row.setSpacing(8)
         self.address = QLineEdit()
         self.address.setPlaceholderText('Website address')
+        self.address.setAccessibleName('Website address')
         self.address.returnPressed.connect(self._add_website)
         self.add_site = QPushButton('Add website')
         self.add_site.setCursor(Qt.PointingHandCursor)
@@ -361,37 +394,61 @@ class SettingsWindow(QWidget):
         layout.addStretch(1)
         return page
 
+    @staticmethod
+    def _shortcut(row, action, hotkey):
+        """A keyboard shortcut to choose, in a row of its own under its switch."""
+        label = _label('Keyboard shortcut')
+        row.addWidget(label)
+        editor = QKeySequenceEdit(QKeySequence(hotkey))
+        editor.setMaximumSequenceLength(1)
+        editor.setClearButtonEnabled(True)
+        editor.setMinimumWidth(120)
+        editor.setMaximumWidth(200)
+        label.setBuddy(editor)
+        name = f'{action}: keyboard shortcut'
+        editor.setAccessibleName(name)
+        # Qt delegates editing to an internal line edit. Name both focus targets.
+        line = editor.findChild(QLineEdit)
+        if line is not None:
+            line.setAccessibleName(name)
+        return editor
+
+    @staticmethod
+    def _device_choice(title):
+        combo = QComboBox()
+        combo.setAccessibleName(title)
+        combo.view().setAccessibleName(title)       # its open list takes the keyboard itself
+        combo.setCursor(Qt.PointingHandCursor)
+        combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(14)
+        combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        combo.setMaximumWidth(360)
+        combo.currentTextChanged.connect(combo.setToolTip)
+        return combo
+
     def _sound(self, on: bool, hotkey: str, window_sound: bool = True) -> QWidget:
         page, layout = self._page('Sound', '')
         frame, box = _section('Sound output')
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(8)
+        grid = suitesettings.form()
+        grid.setRowWrapPolicy(grid.RowWrapPolicy.WrapLongRows)
         self.output_choices: dict[str, QComboBox] = {}
-        for row, (which, title) in enumerate((('speakers', 'Speakers'), ('headphones', 'Headphones'))):
-            combo = QComboBox()
-            combo.setMinimumWidth(320)
-            combo.setCursor(Qt.PointingHandCursor)
+        for which, title in (('speakers', 'Speakers'), ('headphones', 'Headphones')):
+            combo = self._device_choice(title)
             combo.currentIndexChanged.connect(lambda _, w=which: self._output_edited(w))
             self.output_choices[which] = combo
-            grid.addWidget(_label(title), row, 0)
-            grid.addWidget(combo, row, 1)
-        grid.setColumnStretch(2, 1)
+            label = _label(title)
+            label.setBuddy(combo)
+            grid.addRow(label, combo)
         box.addLayout(grid)
         holder, self.window_sound = _switch('Show the switch in Hanami’s window', '', window_sound)
         self.window_sound.toggled.connect(self.window_sound_changed)
         box.addWidget(holder)
-        holder, self.sound_on = _switch('Switch between them with a hotkey', '', on)
+        holder, self.sound_on = _switch('Switch between them with a keyboard shortcut', '', on)
         self.sound_on.toggled.connect(self._sound_edited)
         box.addWidget(holder)
         row = QHBoxLayout()
         row.setSpacing(12)
-        row.addWidget(_label('Hotkey'))
-        self.sound_key = QKeySequenceEdit(QKeySequence(hotkey))
-        self.sound_key.setMaximumSequenceLength(1)
-        self.sound_key.setClearButtonEnabled(True)
-        self.sound_key.setFixedWidth(200)
+        self.sound_key = self._shortcut(row, 'Switch the sound output', hotkey)
         self.sound_key.editingFinished.connect(self._sound_edited)
         # Its clear button empties it without editingFinished: the hotkey stayed until Hanami restarted.
         self.sound_key.keySequenceChanged.connect(lambda keys: keys.isEmpty() and self._sound_edited())
@@ -422,21 +479,17 @@ class SettingsWindow(QWidget):
         self.voice_status = holder.findChild(QLabel, 'about')
         self.voice_status.setText('')
         controls.addWidget(holder)
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(suitesettings.ITEMS)
-        self.voice_mic = QComboBox()
-        self.voice_mic.setMinimumWidth(320)
-        self.voice_mic.setCursor(Qt.PointingHandCursor)
-        self.voice_mic.setAccessibleName('Microphone')
+        grid = suitesettings.form()
+        grid.setRowWrapPolicy(grid.RowWrapPolicy.WrapLongRows)
+        self.voice_mic = self._device_choice('Microphone')
         self.voice_mic.addItem('Default microphone', ('', ''))
         if mic:
             self.voice_mic.addItem(mic, (mic, ''))  # its name once the microphones are listed (show_microphones)
             self.voice_mic.setCurrentIndex(1)
         self.voice_mic.currentIndexChanged.connect(self._voice_mic_edited)
-        grid.addWidget(_label('Microphone'), 0, 0)
-        grid.addWidget(self.voice_mic, 0, 1, Qt.AlignLeft)
+        label = _label('Microphone')
+        label.setBuddy(self.voice_mic)
+        grid.addRow(label, self.voice_mic)
         self.voice_levels = QButtonGroup(self)
         self.level_buttons: list[QPushButton] = []
         for index, title in enumerate(('Maximum', 'Balanced', 'Light')):
@@ -447,9 +500,7 @@ class SettingsWindow(QWidget):
             button.clicked.connect(lambda _, i=index: self.voice_level_chosen.emit(i))
             self.voice_levels.addButton(button)
             self.level_buttons.append(button)
-        grid.addWidget(_label('Noise reduction'), 1, 0)
-        grid.addWidget(suitesettings.Segmented(self.level_buttons), 1, 1, Qt.AlignLeft)
-        grid.setColumnStretch(2, 1)
+        grid.addRow(_label('Noise reduction'), suitesettings.Segmented(self.level_buttons))
         controls.addLayout(grid)
         box.addWidget(self.voice_controls)
         # The module: its status and Install (not installed: on its own in the first section), or
@@ -495,7 +546,8 @@ class SettingsWindow(QWidget):
         row = QHBoxLayout()
         row.setSpacing(8)
         self.cable_status = _label('', wrap=True)
-        row.addWidget(self.cable_status, 1)
+        box.addWidget(self.cable_status)
+        row.addStretch(1)
         self.cable_install = QPushButton('Install VB-CABLE')
         self.cable_install.setProperty('role', 'primary')   # the step left before the switch turns on
         self.cable_install.clicked.connect(lambda: self.cable_asked.emit('install'))
@@ -586,6 +638,7 @@ class SettingsWindow(QWidget):
         if chosen_id and chosen_id not in {mic.id for mic in mics}:
             combo.addItem(f'{chosen_name or chosen_id} (not connected)', (chosen_id, chosen_name))
         combo.setCurrentIndex(next((i for i in range(combo.count()) if combo.itemData(i)[0] == chosen_id), 0))
+        combo.setToolTip(combo.currentText())
         combo.blockSignals(False)
 
     def show_cable(self, cable, busy: str = '', problem: str = '') -> None:
@@ -645,16 +698,12 @@ class SettingsWindow(QWidget):
     def _screen_text(self, on: bool, hotkey: str) -> QWidget:
         page, layout = self._page('Screen text', '')
         frame, box = _section('Copy text from the screen')
-        holder, self.text_on = _switch('Open with a hotkey', '', on)
+        holder, self.text_on = _switch('Open with a keyboard shortcut', '', on)
         self.text_on.toggled.connect(self._text_edited)
         box.addWidget(holder)
         row = QHBoxLayout()
         row.setSpacing(12)
-        row.addWidget(_label('Hotkey'))
-        self.text_key = QKeySequenceEdit(QKeySequence(hotkey))
-        self.text_key.setMaximumSequenceLength(1)
-        self.text_key.setClearButtonEnabled(True)
-        self.text_key.setFixedWidth(200)
+        self.text_key = self._shortcut(row, 'Copy text from the screen', hotkey)
         self.text_key.editingFinished.connect(self._text_edited)
         self.text_key.keySequenceChanged.connect(lambda keys: keys.isEmpty() and self._text_edited())
         row.addWidget(self.text_key)
@@ -690,6 +739,7 @@ class SettingsWindow(QWidget):
                 combo.addItem(f'{picked[1]} (not connected)', tuple(picked))
             index = next((i for i in range(combo.count()) if picked and combo.itemData(i)[0] == picked[0]), 0)
             combo.setCurrentIndex(index)
+            combo.setToolTip(combo.currentText())
             combo.blockSignals(False)
 
     def show_sound_problem(self, problem: str) -> None:
@@ -725,23 +775,58 @@ class SettingsWindow(QWidget):
         self.hanami_auto.toggled.connect(self.hanami_updates_changed)
         box.addWidget(holder)
         self._show_update_choice(chosen)
+        layout.addWidget(frame)
+
+        frame, box = _section('Update status')
+        # The status can span several lines. Never let it push either action
+        # past the right edge of a vertically scrolling page.
+        self.checked = _label('', suitesettings.SMALL, role='dim', wrap=True)
+        box.addWidget(self.checked)
         row = QHBoxLayout()
         row.setSpacing(12)
         self.check_button = QPushButton('Check for updates')
         self.check_button.setCursor(Qt.PointingHandCursor)
         self.check_button.clicked.connect(self.check_now)
         row.addWidget(self.check_button)
-        self.checked = _label('', suitesettings.SMALL, role='dim')
-        row.addWidget(self.checked, 1)
+        row.addStretch(1)
         self.update_now = QPushButton('Update Hanami')
         self.update_now.setProperty('role', 'primary')
         self.update_now.setCursor(Qt.PointingHandCursor)
         self.update_now.clicked.connect(self.update_hanami_now)
         self.update_now.hide()                      # until there is a newer Hanami to put in
         row.addWidget(self.update_now)
-        box.addSpacing(4)
         box.addLayout(row)
         layout.addWidget(frame)
+
+        self.available, rows = _section('Available updates')
+        self.available.hide()
+        self.update_rows = {}
+        for name in [app.name for app in SUITE] + ['Noise suppression', 'Hanami']:
+            holder = QWidget()
+            line = QHBoxLayout(holder)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(12)
+            label = _label('', wrap=True)
+            label.setTextFormat(Qt.PlainText)
+            line.addWidget(label, 1)
+            if name != 'Hanami':
+                review = QPushButton('Review')
+                review.setAccessibleName(f'Review {name} update')
+                review.setCursor(Qt.PointingHandCursor)
+                if name == 'Noise suppression':
+                    review.clicked.connect(lambda: self.open_page('Noise suppression'))
+                else:
+                    review.clicked.connect(lambda _, n=name: self.review_update.emit(n))
+                line.addWidget(review)
+            holder.hide()
+            rows.addWidget(holder)
+            self.update_rows[name] = holder, label
+        self.update_apps = QPushButton('Update closed apps')
+        self.update_apps.setCursor(Qt.PointingHandCursor)
+        self.update_apps.setToolTip('Update available apps without closing any running programs.')
+        self.update_apps.clicked.connect(self.update_closed)
+        rows.addWidget(self.update_apps, 0, Qt.AlignRight)
+        layout.addWidget(self.available)
         layout.addStretch(1)
         return page
 
@@ -906,10 +991,9 @@ class SettingsWindow(QWidget):
             icon = theme.Label()
             icon.setPixmap(pins.icon(pin, 20, ratio))
             line.addWidget(icon)
-            line.addWidget(_label(pin.name))
-            where = _label('', suitesettings.SMALL, role='dim')
-            where.setText(QFontMetrics(where.font()).elidedText(pin.target, Qt.ElideMiddle, 300))
-            line.addWidget(where, 1)
+            line.addWidget(_Elided(pin.name, least=150))
+            line.addWidget(_Elided(pin.target, Qt.ElideMiddle, size=suitesettings.SMALL, role='dim'))
+            line.addStretch(1)
             remove = QPushButton('Remove')
             remove.setCursor(Qt.PointingHandCursor)
             remove.setAccessibleName(f'Remove {pin.name}')
@@ -989,7 +1073,18 @@ class SettingsWindow(QWidget):
         asked, what it is doing until Hanami restarts."""
         self.update_now.setVisible(bool(version))
         self.update_now.setEnabled(not updating)
-        self.update_now.setText(f'Updating to {version}…' if updating else f'Update to {version} now')
+        self.update_now.setText(f'Updating to {version}…' if updating else f'Update Hanami to {version}')
+
+    def show_available(self, updates: dict[str, str], statuses: dict[str, str] | None = None) -> None:
+        statuses = statuses or {}
+        for name, (row, label) in self.update_rows.items():
+            version = updates.get(name)
+            row.setVisible(bool(version))
+            if version:
+                suffix = f'  \u00b7  {statuses[name]}' if statuses.get(name) else ''
+                label.setText(f'{name}  {version}{suffix}')
+        self.update_apps.setVisible(any(not status for status in statuses.values()))
+        self.available.setVisible(bool(updates))
 
     def show_checked(self, text: str, checking: bool) -> None:
         self.checked.setText(text)

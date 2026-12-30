@@ -99,7 +99,7 @@ class SoundToggle(QWidget):
         bend = 9
         track = QPainterPath()
         track.addRoundedRect(r, bend, bend)
-        painter.fillPath(track, c.chip)
+        painter.fillPath(track, QColor(theme.keyed_face()) if self.property(theme.KEYED) else c.chip)
         painter.setPen(QPen(c.border, 1))
         painter.drawPath(track)
         half = (r.width() - 6) / 2

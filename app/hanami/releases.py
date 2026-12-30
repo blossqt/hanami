@@ -69,6 +69,11 @@ class NoParts(ReleaseError):
     """Whoever answered sends files whole only (a proxy, perhaps)."""
 
 
+# Two failed checks that say what to do about them: shown on Home as they are, where others are only named.
+UNREACHED = 'GitHub could not be reached. Check the internet connection.'
+RATE_LIMITED = 'GitHub’s rate limit was reached. Try again in an hour.'
+
+
 def parse_version(text) -> tuple | None:
     match = _VERSION.match(str(text or '').strip())
     return tuple(int(part) for part in match.groups()) if match else None
@@ -370,10 +375,10 @@ def latest(app: SuiteApp, timeout: float = 30, connections: Connections | None =
         if error.code == 404:
             raise ReleaseError(f'{app.name} has no release yet.') from None
         if error.code in (403, 429):
-            raise ReleaseError('GitHub’s rate limit was reached. Try again in an hour.') from None
+            raise ReleaseError(RATE_LIMITED) from None
         raise ReleaseError(f'GitHub answered {error.code}.') from None
     except (OSError, http.client.HTTPException, ValueError):
-        raise ReleaseError('GitHub could not be reached. Check the internet connection.') from None
+        raise ReleaseError(UNREACHED) from None
     try:
         release = verify_and_parse(app, manifest, signature, key)
         _verified[(app.repo, key, release.version)] = release

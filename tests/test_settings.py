@@ -892,6 +892,110 @@ class BuiltHereUpdateTests(_Controlled):
         self.assertIsNone(self.controller.settings.installed('Keytap'), 'not recorded as installed by Hanami')
 
 
+class UpdateClosedAppsTests(_Controlled):
+    """Settings' Update closed apps: a running app is never quit, replaced or started for it."""
+
+    def setUp(self):
+        super().setUp()
+        import dataclasses
+        from unittest import mock
+        from hanami import releases
+        self.built = WORK / 'closed' / 'Keytap' / 'Keytap.exe'
+        self.built.parent.mkdir(parents=True, exist_ok=True)
+        self.built.touch()
+        self.staged = WORK / 'closed-new' / 'Keytap.new'
+        self.staged.mkdir(parents=True, exist_ok=True)
+        self.programs, self.placed, self.clicked, self.opened, self.thrown = set(), [], [], [], []
+        self.while_preparing = lambda: None
+        asset = releases.Asset('Keytap-9.0.0-win64.zip', 1, '0' * 64, 'https://example.invalid/k.zip')
+        self.controller.latest['Keytap'] = releases.Release('Keytap', '9.0.0', '', '', asset)
+        self.controller._checked_wall = time.time()
+        entry = hanami.catalog.BY_NAME['Keytap']
+
+        def prepare(app, release, progress, cancel, have=None):
+            self.while_preparing()
+            return self.staged
+        c = self.controller
+        for patch in (
+                mock.patch.object(hanami.Settings, 'exe', lambda s, name: self.built if name == 'Keytap' else None),
+                mock.patch.dict(hanami.catalog.BY_NAME, {'Keytap': dataclasses.replace(entry, dev_build=self.built)}),
+                mock.patch.object(hanami.win32, 'running_programs', lambda: set(self.programs)),
+                mock.patch.object(c, 'version_of', lambda name, exe: '1.0.0'),
+                mock.patch.object(c, '_read_version', lambda name, exe: '1.0.0'),
+                mock.patch.object(c, 'open_app', lambda name, startup=False: self.opened.append(name)),
+                mock.patch.object(c.host, 'click', lambda name, item: self.clicked.append((name, item))),
+                mock.patch.object(hanami.installer, 'prepare', prepare),
+                mock.patch.object(hanami.installer, 'throw_away', self.thrown.append),
+                mock.patch.object(hanami.installer, 'finish',
+                                  lambda app, staged, previous, home=None: self.placed.append(home) or ['Keytap.exe'])):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def start_it(self):
+        self.programs.add(os.path.normcase(str(self.built)))
+
+    def update(self):
+        self.controller._update_closed_apps()
+        _until(lambda: not self.controller.jobs)
+        self.assertEqual(self.controller.jobs, {})
+
+    def test_a_closed_app_is_updated_and_stays_closed(self):
+        self.update()
+        self.assertEqual(self.placed, [self.built.parent])
+        self.assertEqual((self.clicked, self.opened), ([], []))
+
+    def test_an_app_opened_since_the_last_look_is_left_alone(self):
+        self.assertEqual(self.controller._update_statuses(self.controller._available_updates()), {'Keytap': ''})
+        self.start_it()
+        self.update()
+        self.assertEqual((self.placed, self.clicked, self.opened), ([], [], []))
+        self.assertEqual(self.controller._update_statuses(self.controller._available_updates()), {'Keytap': 'Running'})
+
+    def test_an_app_opened_during_the_download_is_left_alone(self):
+        self.while_preparing = self.start_it
+        self.update()
+        self.assertEqual((self.placed, self.clicked, self.opened), ([], [], []))
+        self.assertEqual(self.thrown, [self.staged], 'the new version is not left behind')
+        self.assertFalse(self.controller.problems.get('Keytap'), 'and it is no failure')
+
+    def test_an_app_opened_just_before_the_swap_is_left_alone(self):
+        from unittest import mock
+        self.while_preparing = self.start_it
+        with mock.patch.object(self.controller, '_still_wanted', lambda job: True):
+            self.update()
+        self.assertEqual((self.placed, self.clicked, self.opened), ([], [], []))
+
+    def test_nothing_is_started_for_an_app_that_is_starting_or_failed_its_check(self):
+        c = self.controller
+        c._starting['Keytap'] = time.monotonic() + 60
+        self.update()
+        c._starting.clear()
+        c._check_failures = {'Keytap'}
+        self.update()
+        self.assertEqual(self.placed, [])
+
+    def test_the_page_lists_it_and_review_comes_back(self):
+        c = self.controller
+        c.show_settings('Updates')
+        self.addCleanup(c.window.close)
+        s = c.settings_window
+        row, label = s.update_rows['Keytap']
+        self.assertTrue(row.isVisible() and s.update_apps.isVisible())
+        self.assertEqual(label.text(), 'Keytap  9.0.0')
+        self.start_it()
+        c._refresh(sound=False)
+        self.assertEqual(label.text(), 'Keytap  9.0.0  \u00b7  Running')
+        self.assertFalse(s.update_apps.isVisible())
+        s.review_update.emit('Keytap')
+        self.assertIs(c.window.pages.currentWidget(), c.manager)
+        self.assertEqual(c.manager.controls['update'].property('role'), 'primary')
+        self.assertNotEqual(c.manager.controls['open'].property('role'), 'primary')
+        c.window.go_back()
+        self.assertIs(c.window.pages.currentWidget(), s)
+        c.window.go_back()
+        self.assertIs(c.window.pages.currentWidget(), c.window.home)
+
+
 class AppManagementTests(_Controlled):
     def test_pins_survive_reordering_and_an_intentionally_empty_home(self):
         from hanami.ui.launcher import LauncherWindow
@@ -1556,7 +1660,7 @@ class SelfUpdateTests(_Controlled):
         window = self.controller.settings_window
         try:
             self.assertTrue(window.update_now.isVisibleTo(window), 'a newer Hanami: the button to put it in')
-            self.assertEqual(window.update_now.text(), 'Update to 9.9.9 now')
+            self.assertEqual(window.update_now.text(), 'Update Hanami to 9.9.9')
             window.isActiveWindow = lambda: True               # in front: being used
             self.controller._auto_update()
             self.settle(lambda: self.controller._staged_self is not None)

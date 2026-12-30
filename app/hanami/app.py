@@ -440,6 +440,7 @@ class _Job:
         self.previous: list[str] = []       # what the old version had in its folder
         self.home: Path | None = None       # a copy updated where it is: its folder
         self.unasked = False                # an app's or module's update by itself (_auto_update)
+        self.closed_only = False            # Update closed apps must never quit a program
         self.dropped = False                # stopped by turning automatic updates off (_apply_update_preferences)
         self.offline = False                # it failed for want of a connection: the release isn't at fault
         self.release = None                 # the release being put in (its version is what gets recorded)
@@ -1649,7 +1650,7 @@ class Controller(QObject):
             self._check_failures.discard(name)
         else:
             self._check_failures.add(name)
-        self._check_errors.pop(name, None)
+        retrying = self._check_errors.pop(name, None) is not None
         if isinstance(result, releases.Release):
             self.latest[name] = result
             self._forget_unknown_versions()
@@ -1668,6 +1669,8 @@ class Controller(QObject):
                 note = 'Up to date.'
         else:
             note = str(result) or 'The update check failed.'
+        if retrying and name in self._check_failures:
+            self._check_errors[name] = note
         self._update_window()
         self._show_checked()
         self._card_note(name, note, 6000)
@@ -1919,6 +1922,7 @@ class Controller(QObject):
         """The settings' line on updates: when Hanami last looked, and what it found."""
         if self.settings_window is None:
             return
+        available = self._available_updates()
         if self._checking:
             text = 'Checking for updates…'
         elif not self._checked_wall:
@@ -1928,15 +1932,49 @@ class Controller(QObject):
             hours = minutes // 60
             when = ('just now' if minutes < 1 else f'{minutes} minute{"s" if minutes != 1 else ""} ago'
                     if minutes < 60 else f'{hours} hour{"s" if hours != 1 else ""} ago')
-            out = self._newer_names()
-            found = ('Everything is up to date.' if not out else
-                     f'An update is available for {out[0]}.' if len(out) == 1 else
-                     f'Updates are available for {", ".join(out[:-1])} and {out[-1]}.')
             if self._check_failures:
-                retry = 'The update check was incomplete. Check again.'
-                found = f'{found} {retry}' if out else retry
+                found = 'The update check was incomplete. Check again.'
+            elif not available:
+                found = 'Everything is up to date.'
+            elif len(available) == 1:
+                found = 'One update is available.'
+            else:
+                found = f'{len(available)} updates are available.'
             text = f'Checked {when}. {found}'
+        self.settings_window.show_available(available, self._update_statuses(available))
         self.settings_window.show_checked(text, self._checking)
+
+    def _update_statuses(self, available: dict[str, str]) -> dict[str, str]:
+        """Only closed suite apps with a valid check qualify. Modules and Hanami have separate actions."""
+        statuses = {}
+        for app in catalog.SUITE:
+            name = app.name
+            if name not in available:
+                continue
+            if name in self.jobs:
+                status = 'In progress'
+            elif self._checking or name in self._checking_apps:
+                status = 'Checking'
+            elif name in self._check_failures:
+                status = 'Check failed'
+            elif self.is_running(name) or name in self._starting:
+                status = 'Running'
+            elif app.updates_itself and not app.updated_while_closed and self.settings.installed(name) is None:
+                status = 'Updates itself'
+            else:
+                status = ''
+            statuses[name] = status
+        return statuses
+
+    def _update_closed_apps(self) -> None:
+        """A one-time manual update. Recheck each target and leave active programs alone."""
+        if self._checking or self._clearing:
+            return
+        self._refresh(sound=False)                          # what runs now, not as last looked at
+        for name, status in self._update_statuses(self._available_updates()).items():
+            if not status and not self._holding(name) and not self._updating_itself(catalog.find(name)):
+                self.install_app(name, closed_only=True)
+        self._show_checked()
 
     def _hanami_updates_changed(self, on: bool) -> None:
         self.settings.update_hanami = on
@@ -1973,7 +2011,7 @@ class Controller(QObject):
 
     # ------------------------------------------------------------------ installing
 
-    def install_app(self, name: str, *, repair: bool = False) -> None:
+    def install_app(self, name: str, *, repair: bool = False, closed_only: bool = False) -> None:
         """Install an app, or update the copy Hanami installed, from its newest release.
 
         The new version is downloaded, unpacked and checked while the old one
@@ -1983,7 +2021,10 @@ class Controller(QObject):
             return
         home = self.built_here(name)
         kind = 'update' if self.settings.installed(name) or home else 'install'
+        if closed_only and kind != 'update':
+            return
         job = self.jobs[name] = _Job(name, 'repair' if repair else kind)
+        job.closed_only = closed_only
         job.home = home
         self.problems.pop(name, None)
         self._check_errors.pop(name, None)
@@ -2022,6 +2063,9 @@ class Controller(QObject):
             return
         if not self._holding(job.name):
             then(job)
+            return
+        if job.closed_only:
+            self._job_finished(job.name, 'Cancelled.')       # opened meanwhile: left alone, still listed as running
             return
         if catalog.find(job.name).module:
             # The engine runs from the module's folder: stopped, and started again once it is put in
@@ -2090,20 +2134,23 @@ class Controller(QObject):
                 self._job_finished(name, 'Cancelled.')
             return
         job.staged = staged
-        if job.closed_app_update and not self._still_wanted(job):
+        if (job.closed_only or job.closed_app_update) and not self._still_wanted(job):
             self._job_finished(name, 'Cancelled.')
             return
-        job.restart = (job.kind == 'install' or self._holding(name)) and not catalog.find(name).module
+        job.restart = (not job.closed_only and (job.kind == 'install' or self._holding(name))
+                       and not catalog.find(name).module)
         job.phase = 'quit'
         self._when_quit(job, self._place)
 
     def _still_wanted(self, job: _Job) -> bool:
-        """Whether an update nobody asked for may go in, now it is downloaded. Not if the app was opened
+        """Whether an update for a closed app alone may go in, now it is downloaded. Not if the app was opened
         meanwhile (it isn't closed for it: tried again once it closes), or updated itself, or is just
         doing so - its folder is gone for a moment then."""
         app = catalog.find(job.name)
         home = job.home or catalog.install_dir(app)
         exe = home / app.exe_name
+        if job.closed_only and (self.is_running(job.name) or job.name in self._starting):
+            return False
         if self._holding(job.name) or self._updating_itself(app, home) or not exe.is_file():
             return False
         have = self._read_version(job.name, exe)
@@ -2209,6 +2256,7 @@ class Controller(QObject):
             self._voice_wanted()
         self._refresh()
         self._changed()
+        self._show_checked()
         if job.dropped and isinstance(result, str):
             self._auto_update()                             # turned on again before it had stopped
 
@@ -2331,7 +2379,7 @@ class Controller(QObject):
         return ([('Anywhere', anywhere)] if anywhere else []) + [
             ('Copying text from the screen', [('Enter', 'Copy what is chosen'), ('Ctrl+A', 'Choose all of it'),
                                               ('Esc', 'Stop')]),
-            ('In this window', [('Ctrl+K', 'Search apps'), ('Ctrl+/', 'These shortcuts'),
+            ('In this window', [('Ctrl+K', 'Search apps, settings and actions'), ('Ctrl+/', 'These shortcuts'),
                                  ('Esc', 'Go back or close Home')])]
 
     def show_manager(self, name: str = '') -> None:
@@ -2434,6 +2482,7 @@ class Controller(QObject):
             self.window.sound.setVisible(self.settings.window_sound)
             suitesettings.shortcut_sheet(self.window, 'Hanami', self._shortcut_groups)
             self.window.settings_clicked.connect(self.show_settings)
+            self.window.settings_page_requested.connect(self.show_settings)
             self.window.open_app.connect(self.open_app)
             self.window.quit_app.connect(self.quit_app)
             self.window.install_app.connect(self.install_app)
@@ -2516,6 +2565,8 @@ class Controller(QObject):
         self.settings_window.updates_changed.connect(self._updates_changed)
         self.settings_window.hanami_updates_changed.connect(self._hanami_updates_changed)
         self.settings_window.check_now.connect(self.check_releases)
+        self.settings_window.review_update.connect(self.show_manager)
+        self.settings_window.update_closed.connect(self._update_closed_apps)
         self.settings_window.update_hanami_now.connect(lambda: self.update_hanami(asked=True))
         self.settings_window.show_page.connect(self.show_page)
         self.settings_window.open_url.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
@@ -2575,12 +2626,16 @@ class Controller(QObject):
         return CardState(exe=exe, running=self.is_running(name), in_tray=name in self.host.members,
                          version=self.version_of(name, exe), installed=self.settings.installed(name) is not None,
                          latest=release.version if release and release.asset else '',
-                         update=self.update_available(name), problem=self.problems.get(name) or self._check_errors.get(name, ''),
+                         update=self.update_available(name),
+                         problem=self.problems.get(name) or self._check_errors.get(name, ''),
                          busy=job.phase if job else '', done=job.done if job else 0,
-                         total=job.total if job else 0, starting=name in self._starting)
+                         total=job.total if job else 0, starting=name in self._starting,
+                         check_failed=bool(self._check_errors.get(name) and not self.problems.get(name)))
 
     def _update_window(self) -> None:
         self._show_hanami_update()
+        if self.settings_window is not None and self.settings_window.available.isVisible():
+            self._show_checked()
         if self.window is None:
             return
         self.window.arrange([app.name for app in catalog.SUITE if self.listed(app.name)])
@@ -2598,15 +2653,21 @@ class Controller(QObject):
         return (not self._check_failures and bool(self._checked_wall)
                 and time.time() - self._checked_wall < 60 and not self._newer_names())
 
-    def _newer_names(self) -> list[str]:
-        """What the last look found, as names and versions."""
-        out = [f'{app.name} {self.latest[app.name].version}' for app in catalog.SUITE if self.update_available(app.name)]
-        out += [f'noise suppression {self.latest[module.name].version}' for module in catalog.MODULES
-                if self.update_available(module.name)]
+    def _available_updates(self) -> dict[str, str]:
+        """Each name the Updates page lists, with its newer version."""
+        out = {app.name: self.latest[app.name].version for app in catalog.SUITE if self.update_available(app.name)}
+        for module in catalog.MODULES:
+            if self.update_available(module.name):
+                out['Noise suppression'] = self.latest[module.name].version
         mine = self.latest.get(catalog.HANAMI.name)
         if mine and releases.is_newer(mine.version, __version__):
-            out.append(f'Hanami {mine.version}')
+            out['Hanami'] = mine.version
         return out
+
+    def _newer_names(self) -> list[str]:
+        """What the last look found, as names and versions."""
+        return [f'{"noise suppression" if name == "Noise suppression" else name} {version}'
+                for name, version in self._available_updates().items()]
 
     def _show_hanami_update(self) -> None:
         """Settings > Updates' button to update Hanami now: with a newer Hanami to put in."""

@@ -9,11 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QShortcut, QKeySequence, QColor, QFont, QFontMetricsF, QIcon, QPainter, QPen, QPixmap, QRegion
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QIcon, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap,
+                           QRegion, QShortcut)
 from PySide6.QtWidgets import (QFileDialog, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel,
-                               QMenu, QProgressBar, QLineEdit, QStackedWidget, QStyle, QStyleOption, QStyleOptionFrame,
-                               QPushButton, QScrollArea, QSizePolicy, QSpacerItem, QToolButton, QVBoxLayout,
-                               QWidget)
+                               QLineEdit, QListWidget, QListWidgetItem, QMenu, QProgressBar, QPushButton, QScrollArea,
+                               QSizePolicy, QSpacerItem, QStackedWidget, QStyle, QStyleOption, QStyleOptionFrame,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from .. import __version__, win32
 from ..catalog import BY_NAME, SUITE, installed_exe
@@ -87,6 +88,7 @@ class CardState:
     done: int = 0
     total: int = 0
     starting: bool = False          # started a moment ago, and not up yet
+    check_failed: bool = False      # retry a check without starting an install
 
 
 # How much of a card shows, roomiest first: the window takes the first that fits it, so nothing is
@@ -107,7 +109,6 @@ _BUTTON_PADDING = 34                    # a button's width, past its words: suit
 
 _BUSY = {'wait': 'Waiting to download', 'download': 'Downloading', 'unpack': 'Unpacking', 'check': 'Verifying',
          'place': 'Installing', 'quit': 'Waiting for the app to quit', 'remove': 'Removing'}
-
 
 
 class _Dot(QWidget):
@@ -463,6 +464,11 @@ class AppCard(QFrame):
     def _update_pin(self):
         self.pin_action.setText('Unpin from Home' if self.pinned else 'Pin to Home')
 
+    @property
+    def is_checking(self) -> bool:
+        """Only the in-progress check has a note without an expiry time."""
+        return bool(self._note and not self._note_timer.isActive())
+
     def show_note(self, note: str, ms: int = 0) -> None:
         """A line under the name for a while (ms; 0 keeps it until the next): a check's outcome."""
         self._note = note
@@ -739,6 +745,19 @@ def locate_start(name: str) -> Path:
     return Path.home() / 'Documents'
 
 
+# What else a settings page is searched for by: words its title doesn't have.
+_PAGE_TERMS = {
+    'General': 'startup start with windows sign in auto launch background',
+    'Edge panel': 'sidebar brightness screen edge shortcuts pins stats panel sensitivity',
+    'Appearance': 'light dark theme mode glass transparency colors colours',
+    'Sound': 'speaker speakers headphones output audio hotkey shortcut',
+    'Noise suppression': 'microphone mic input voice noise reduction cable',
+    'Screen text': 'ocr copy scan capture hotkey shortcut',
+    'Updates': 'automatic update notifications install notify versions',
+    'About': 'help shortcuts github version',
+}
+
+
 class LauncherWindow(QWidget):
     open_app = Signal(str)
     quit_app = Signal(str)
@@ -752,7 +771,8 @@ class LauncherWindow(QWidget):
     check_updates = Signal()
     exe_chosen = Signal(str, str)
     settings_clicked = Signal()
-    output_clicked = Signal(str)        # 'speakers' or 'headphones' 
+    settings_page_requested = Signal(str)
+    output_clicked = Signal(str)        # 'speakers' or 'headphones'
 
     def __init__(self):
         super().__init__()
@@ -791,8 +811,6 @@ class LauncherWindow(QWidget):
         top.addWidget(self.brand, 0, Qt.AlignVCenter)
         top.addStretch(1)
         self.search = QLineEdit()
-        self.search.setPlaceholderText('Search all apps    Ctrl+K')
-        self.search.setAccessibleName('Search all apps')
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(390)
         self.search.setMinimumHeight(38)
@@ -842,10 +860,42 @@ class LauncherWindow(QWidget):
         self.manage = button('Manage apps', lambda: self.manage_apps.emit(''))
         filters.addWidget(self.manage)
         library.addLayout(filters)
+        self.shortcuts = QListWidget()
+        self.shortcuts.setObjectName('shortcuts')
+        self.shortcuts.setAccessibleName('Settings and actions')
+        self.shortcuts.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.shortcuts.setCursor(Qt.PointingHandCursor)
+        self.shortcuts.itemClicked.connect(self._open_shortcut)
+        self.shortcuts.installEventFilter(self)
+        self.shortcuts.hide()
+        self._shortcut_key = None
+        self.search.installEventFilter(self)
+        library.addWidget(self.shortcuts)
+        self.empty = QFrame()
+        self.empty.setObjectName('emptySearch')
+        empty_row = QVBoxLayout(self.empty)
+        empty_row.setContentsMargins(12, 16, 12, 16)
+        empty_row.setSpacing(10)
         self.no_results = QLabel()
         self.no_results.setAlignment(Qt.AlignCenter)
-        library.addWidget(self.no_results, 1)
-        self.no_results.hide()
+        self.no_results.setWordWrap(True)
+        self.widen = button('Search all apps', self._widen)
+        empty_row.addWidget(self.no_results)
+        empty_row.addWidget(self.widen, 0, Qt.AlignCenter)
+        library.addWidget(self.empty, 1, Qt.AlignCenter)
+        self.empty.hide()
+        # A filter that hides matches says so, and offers them.
+        self.hidden_matches = QWidget()
+        row = QHBoxLayout(self.hidden_matches)
+        row.setContentsMargins(4, 0, 0, 0)
+        row.setSpacing(12)
+        self.hidden_note = QLabel()
+        self.hidden_note.setFont(theme.font(10))
+        self.hidden_note.setWordWrap(True)
+        row.addWidget(self.hidden_note, 1)
+        row.addWidget(button('Search all apps', self._find))
+        library.addWidget(self.hidden_matches)
+        self.hidden_matches.hide()
         holder = QWidget()
         holder.setObjectName('cards')
         stack = QVBoxLayout(holder)
@@ -879,6 +929,9 @@ class LauncherWindow(QWidget):
         self.cards_area = _CardsArea(holder)
         self.cards_area.relaid.connect(self._fit)
         library.addWidget(self.cards_area, 1)
+        self.search_space = QWidget()
+        library.addWidget(self.search_space, 1)
+        self.search_space.hide()
         self.catalog_names = list(self._arranged)
         self.home = Home(self)
         self.pages.addWidget(self.home)
@@ -886,8 +939,9 @@ class LauncherWindow(QWidget):
         self.previous_page = self.home
         self._saved_search = ''
         self._setting_query = False
-        self._return_manager = None
+        self._return_to = None
         self._compact_size = None
+        self._scope_hint()
         self._schedule_refresh()
         self.morph = _Morph(self, holder, self.cards, self.cards_area)
         for card in self.cards.values():
@@ -915,9 +969,98 @@ class LauncherWindow(QWidget):
             self.catalog_names = list(names)
             self._schedule_refresh()
 
+    def _scope_hint(self):
+        scope = self.category if self.pages.currentWidget() is self.catalog else 'All'
+        if scope == 'All':
+            caption = 'Search apps, settings and actions'
+            hint = caption + '    Ctrl+K' if self.search.width() >= 328 else 'Search    Ctrl+K'
+        else:
+            caption = 'Search updates' if scope == 'Updates' else f'Search {scope.lower()} apps'
+            hint = caption
+        self.search.setAccessibleName(caption)
+        self.search.setPlaceholderText(hint)
+        self.search.setToolTip(caption + '  ·  Ctrl+K searches everywhere')
+
     def _find(self):
+        if self.pages.currentWidget() is self.catalog and self.category != 'All':
+            self.library('All')
         self.search.setFocus()
         self.search.selectAll()
+
+    def _widen(self):
+        """Out of a search that found nothing: every app is searched, or else the search is cleared."""
+        if self.category == 'All':
+            self.search.clear()
+        self._find()
+
+    def eventFilter(self, watched, event):
+        if watched is self.shortcuts and event.type() == QEvent.KeyPress:
+            if event.key() in (Qt.Key_Enter, Qt.Key_Return, Qt.Key_Space) and self.shortcuts.currentItem():
+                self._open_shortcut(self.shortcuts.currentItem())
+                return True
+            if event.key() == Qt.Key_Up and self.shortcuts.currentRow() <= 0:
+                self.search.setFocus(Qt.BacktabFocusReason)
+                return True
+            if event.key() == Qt.Key_Down and self.shortcuts.currentRow() == self.shortcuts.count() - 1:
+                return self._to_first_card()
+        if (watched is self.search and event.type() == QEvent.KeyPress and event.key() == Qt.Key_Down
+                and self.pages.currentWidget() is self.catalog):
+            if self.shortcuts.isHidden():
+                return self._to_first_card()
+            self.shortcuts.setFocus(Qt.TabFocusReason)
+            self.shortcuts.setCurrentRow(0)
+            return True
+        return super().eventFilter(watched, event)
+
+    def _to_first_card(self) -> bool:
+        """The keyboard goes on from the search, or the settings it found, to the first app found."""
+        if self._arranged:
+            card = self.cards[self._arranged[0]]
+            first = card.cancel if card.open.isHidden() else card.open
+            first.setFocus(Qt.TabFocusReason)
+            self.cards_area.ensureWidgetVisible(card)
+        return True
+
+    def _match_shortcuts(self, query):
+        # Keep results stable through background status refreshes and keyboard navigation.
+        key = (query, self.category, theme.is_dark())
+        if key == self._shortcut_key:
+            return
+        self._shortcut_key = key
+        self.shortcuts.clear()
+        if self.category == 'All' and len(query) >= 2:
+            from .settings import SettingsWindow
+            actions = [('grid', 'Manage apps', 'install remove repair uninstall library'),
+                       ('refresh', 'Check for updates', 'check for updates versions download')]
+            matches = []
+            for mark, title in SettingsWindow.PAGES:
+                terms = _PAGE_TERMS.get(title, '')
+                matches.append((mark, title, 'Settings', title + ' settings ' + terms))
+            for mark, title, terms in actions:
+                matches.append((mark, title, 'Action', title + ' ' + terms))
+            for mark, title, kind, terms in matches:
+                if all(word in terms.casefold() for word in query.split()):
+                    item = QListWidgetItem(suiteicons.icon(mark, theme.ink(), 18), f'{kind}  \u00b7  {title}')
+                    item.setData(Qt.UserRole, title)
+                    item.setSizeHint(QSize(0, 35))
+                    self.shortcuts.addItem(item)
+        count = self.shortcuts.count()
+        self.shortcuts.setVisible(count > 0)
+        self.shortcuts.setFixedHeight(10 + min(3, count) * 35)
+        if count:
+            self.shortcuts.setCurrentRow(0 if not self._arranged or query in ('update', 'updates') else -1)
+            self.shortcuts.scrollToTop()
+
+    def _open_shortcut(self, item):
+        title = item.data(Qt.UserRole)
+        if title == 'Manage apps':
+            self.manage_apps.emit('')
+        elif title == 'Check for updates':
+            self.settings_page_requested.emit('Updates')
+            if not self._checking:
+                self.check_updates.emit()
+        else:
+            self.settings_page_requested.emit(title)
 
     def _set_query(self, text):
         # Let the line edit update its clear button without navigating away.
@@ -938,36 +1081,57 @@ class LauncherWindow(QWidget):
     def _open_match(self):
         if self.search.text().strip():
             self._search(self.search.text())
-            if self._arranged:
+            scoped = self.category != 'All'
+            if self._arranged and self.search.text().strip().casefold() not in ('update', 'updates'):
                 self.home.launch(self._arranged[0])
+            elif self.shortcuts.count():
+                self._open_shortcut(self.shortcuts.item(0))
+            elif scoped:
+                self._find()
 
     def _filter(self):
         query = self.search.text().strip().casefold()
-        found = []
+        found, hidden = [], 0
         for name in self.catalog_names:
             state = self.cards[name]._state
-            if self.category == 'Installed' and not state.exe:
+            if not (query in name.casefold() or query in BY_NAME[name].description.casefold()
+                    or (self.category == 'All' and state.update and query in ('updates', 'update'))):
                 continue
-            if self.category == 'Available' and state.exe:
+            if (self.category == 'Installed' and not state.exe or self.category == 'Available' and state.exe
+                    or self.category == 'Updates' and not state.update):
+                hidden += 1
                 continue
-            if self.category == 'Updates' and not state.update:
-                continue
-            if query in name.casefold() or query in BY_NAME[name].description.casefold():
-                found.append(name)
+            found.append(name)
         if query:
             found.sort(key=lambda n: (not n.casefold().startswith(query), query not in n.casefold()))
-        self.no_results.setVisible(not found)
-        self.no_results.setText('No matching apps. Try a different search.' if query else
-                                'No updates available.' if self.category == 'Updates' else 'No apps in this category.')
-        self.cards_area.setVisible(bool(found))
         self._arrange_cards(found)
+        self._match_shortcuts(query)
+        scoped = self.category != 'All'
+        self.empty.setVisible(not found and not self.shortcuts.count())
+        self.search_space.setVisible(not found and bool(self.shortcuts.count()))
+        self.widen.setVisible(scoped or bool(query))
+        self.widen.setText('Clear search' if not scoped else 'Search all apps' if query else 'Show all apps')
+        if scoped and query:
+            message = f'No matches in {self.category}.'
+        elif query:
+            message = 'No matching apps, settings or actions.'
+        elif self.category == 'Updates':
+            message = 'No app updates available.'
+        else:
+            message = 'No apps in this category.'
+        self.no_results.setText(message)
+        self.hidden_matches.setVisible(bool(query and found and hidden))
+        self.hidden_note.setText(f'{hidden} more {"match" if hidden == 1 else "matches"} outside {self.category}.')
+        self.cards_area.setVisible(bool(found))
+        self._fit()
 
     def library(self, category='All'):
-        self._return_manager = None
+        self._return_to = None
         self.category = category
         for key, button in self.filters.items():
             button.setChecked(key == category)
         self._page(self.catalog)
+        self._scope_hint()
         self._filter()
         self.cards_area.verticalScrollBar().setValue(0)
 
@@ -988,12 +1152,13 @@ class LauncherWindow(QWidget):
             self.pages.setCurrentWidget(widget)
         if widget.isHidden():
             widget.show()
+        self._scope_hint()
         self.back.setVisible(widget is not self.home)
         self.settings.setVisible(widget.objectName() != 'settings' or widget.property('appManager') is True)
         self._fit()
 
     def go_home(self):
-        self._return_manager = None
+        self._return_to = None
         self.search.clear()
         self._page(self.home)
         self.layout().setContentsMargins(_ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN, _ROOMY_MARGIN)
@@ -1005,10 +1170,11 @@ class LauncherWindow(QWidget):
             self.close()
         elif self.pages.currentWidget() is self.catalog:
             self.go_home()
-        elif self._return_manager is not None:
-            manager, self._return_manager = self._return_manager, None
-            self._page(manager)
-            self.manage_apps.emit(manager.name)
+        elif self._return_to is not None:
+            earlier, self._return_to = self._return_to, None
+            self._page(earlier)
+            if earlier.property('appManager'):
+                self.manage_apps.emit(earlier.name)
         else:
             self._set_query(self._saved_search)
             self._page(self.previous_page)
@@ -1022,8 +1188,8 @@ class LauncherWindow(QWidget):
             self.previous_page = current
             self._saved_search = self.search.text()
             self._set_query('')
-        elif current is not widget and current.property('appManager'):
-            self._return_manager = current
+        elif current is not widget:                 # Settings from an app's page, or the other way: Back returns
+            self._return_to = current
         self._page(widget)
 
     def _arrange_cards(self, names: list[str]) -> None:
@@ -1076,6 +1242,10 @@ class LauncherWindow(QWidget):
                 self._layout_cards()
                 rows = self._rows()
             chrome = self.top.sizeHint().height() + self.foot.sizeHint().height() + 80
+            if self.shortcuts.isVisible():
+                chrome += self.shortcuts.height() + 12
+            if self.hidden_matches.isVisible():
+                chrome += self.hidden_matches.sizeHint().height() + 12
             tier = WORDS if columns == 1 else ICONS
             for choice in TIERS:
                 margin = _SLIM_MARGIN if choice >= LINE else _ROOMY_MARGIN
@@ -1117,6 +1287,16 @@ class LauncherWindow(QWidget):
         painter = QPainter(self)        # over the glass, under the cards
         painter.setClipRegion(event.region())
         self.blossom.paint(painter, event.region())
+        # Keep the branch behind the toolbar subtle without fading the main illustration.
+        if event.rect().top() < 98:
+            shade = QLinearGradient(0, 0, 0, 98)
+            wash = QColor(theme.colors().card)
+            wash.setAlpha(170 if theme.glass_on() else 217)
+            shade.setColorAt(0, wash)
+            shade.setColorAt(0.54, wash)
+            wash.setAlpha(0)
+            shade.setColorAt(1, wash)
+            painter.fillRect(0, 0, self.width(), 98, shade)
         painter.end()
         self.petals.paint(event)
 
@@ -1124,7 +1304,7 @@ class LauncherWindow(QWidget):
         super().resizeEvent(event)
         self.petals.place()
         # At narrow widths the action remains in each card menu.
-        self.search.setPlaceholderText('Search all apps    Ctrl+K' if self.width() >= 680 else 'Search apps')
+        self._scope_hint()
         self.manage.setVisible(self.width() >= 650)
         self.brand.setVisible(self.width() >= 680)
         self._fit()
@@ -1209,11 +1389,23 @@ class LauncherWindow(QWidget):
             QLineEdit#search {{ background: {tile}; border-radius: 17px; padding: 3px 12px; }}
             QPushButton#favorite {{ background: {tile}; border: 1px solid {theme.css(c.border)};
                                     border-radius: 18px; padding: 0; }}
-            QPushButton#favorite:hover, QPushButton#favorite:focus {{ background: {hover}; border-color: {theme.ink()}; }}
+            QPushButton#favorite:hover {{ background: {hover}; border-color: {theme.ink()}; }}
+            QPushButton#favorite[keyed="true"] {{ background: {theme.keyed_face()}; }}
             QPushButton#favorite:pressed {{ background: {theme.css(c.chip)}; }}
             QWidget#launcher {{ background: {theme.css(c.card)}; }}
             QScrollArea#cards, QScrollArea#cards > QWidget, QWidget#cards {{ background: transparent; }}
-            QToolButton#settingsButton {{ color: {c.text.name()}; padding: 0px; }}
+            QToolButton#settingsButton {{ color: {c.text.name()}; padding: 0px; background: {theme.css(c.chip)};
+                                         border: 1px solid {theme.css(c.border)}; border-radius: 12px; }}
+            QToolButton#settingsButton:hover {{ border-color: {theme.ink()}; background: {hover}; }}
+            QToolButton#settingsButton[keyed="true"] {{ background: {theme.keyed_face()}; }}
+            QToolButton#settingsButton:pressed {{ background: {theme.ACCENT}; }}
+            QPushButton#pageArrow {{ padding: 0px; }}
+            QLabel#pageCount {{ background: transparent; }}
+            QFrame#emptySearch, QListWidget#shortcuts {{ background: {c.tile.name()}; border-radius: 12px;
+                                                      border: 1px solid {theme.css(c.border)}; padding: 4px; }}
+            QListWidget#shortcuts::item {{ padding-left: 10px; border-radius: 8px; color: {c.text.name()}; }}
+            QListWidget#shortcuts::item:hover {{ background: {hover}; }}
+            QListWidget#shortcuts::item:selected {{ background: {theme.ACCENT}; color: {theme.ON_ACCENT}; }}
             QToolButton#moreButton, QToolButton#moreButton:hover {{ border: none; padding: 0px; }}
             QPushButton[slim="true"] {{ padding: 0px; }}
         """

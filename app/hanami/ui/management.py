@@ -21,6 +21,13 @@ def _button(text, callback):
     return button
 
 
+def _main_action(button, on):
+    if (button.property('role') == 'primary') != on:
+        button.setProperty('role', 'primary' if on else '')
+        button.style().unpolish(button)
+        button.style().polish(button)
+
+
 def _message():
     line = ui.note('')
     line.setTextFormat(Qt.PlainText)
@@ -113,7 +120,6 @@ class AppManager(QWidget):
             layout.addLayout(row)
 
         actions(summary, ('open', 'Open'), ('update', 'Update'), ('quit', 'Quit'), ('cancel', 'Cancel'))
-        self.controls['open'].setProperty('role', 'primary')
         self.problem = _message()
         self.problem.setProperty('role', 'error')
         summary.addWidget(self.problem)
@@ -152,7 +158,8 @@ class AppManager(QWidget):
         for row in range(self.apps.count()):
             item = self.apps.item(row)
             item.setIcon(suiteicons.icon(marks.get(item.text(), 'grid'), theme.colors().dim, 16))
-        return ui.style() + theme.glass_buttons() + 'QWidget#settings { background: transparent; } QFrame#sidebar QListWidget { background: transparent; border: none; }'
+        return (ui.style() + theme.glass_buttons() + 'QWidget#settings { background: transparent; } '
+                'QFrame#sidebar QListWidget { background: transparent; border: none; }')
 
     @property
     def name(self):
@@ -242,6 +249,9 @@ class AppManager(QWidget):
         for key, button in buttons.items():
             button.setVisible(visible[key])
             button.setEnabled(key in ('notes', 'folder', 'cancel') or not (s.busy or s.starting))
+        # One main action: the update while there is one, as this page is what an update is reviewed on.
+        _main_action(buttons['update'], visible['update'])
+        _main_action(buttons['open'], not visible['update'])
         buttons['check'].setEnabled(not checking and not s.busy)
         buttons['repair'].setEnabled(repair and not checking and not s.busy and not s.starting)
         self.history.setText('\n'.join(history))

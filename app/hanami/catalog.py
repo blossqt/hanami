@@ -51,7 +51,7 @@ class SuiteApp:
 
 
 SUITE = (
-    SuiteApp('Keytap', 'Types Bitwarden logins into Windows programs with a hotkey.', 'Keytap.exe',
+    SuiteApp('Keytap', 'Types Bitwarden logins into Windows programs with a keyboard shortcut.', 'Keytap.exe',
              _DOCUMENTS / 'Keytap' / 'dist' / 'Keytap' / 'Keytap.exe',
              'blossqt/keytap', '080b0717166ed42a3eca16c1ebf1d6b9229114a08479c3082691a854d2d08b05',
              startup_args=('--startup',)),

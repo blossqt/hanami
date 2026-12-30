@@ -38,6 +38,23 @@ TEST_KEY = r'Software\blossqt\SuiteThemeTest'
 suitetheme.game_in_front = lambda: False
 
 
+class FieldWidthTests(unittest.TestCase):
+    def test_field_inset_preserves_native_text_width(self):
+        from PySide6.QtWidgets import QComboBox, QSpinBox, QStyleOptionComboBox, QStyleOptionSpinBox
+        style = suitetheme.SuiteStyle()
+        for field, option, kind, control, part in (
+                (QComboBox(), QStyleOptionComboBox(), QStyle.CT_ComboBox,
+                 QStyle.CC_ComboBox, QStyle.SC_ComboBoxEditField),
+                (QSpinBox(), QStyleOptionSpinBox(), QStyle.CT_SpinBox,
+                 QStyle.CC_SpinBox, QStyle.SC_SpinBoxEditField)):
+            field.initStyleOption(option)
+            def available(renderer):
+                size = renderer.sizeFromContents(kind, option, QSize(110, 24), field)
+                option.rect.setSize(size)
+                return renderer.subControlRect(control, option, part, field).width()
+            self.assertGreaterEqual(available(style), available(style.baseStyle()))
+
+
 class FormLayoutTests(unittest.TestCase):
     def test_label_is_level_with_a_tall_field(self):
         from hanami.ui import suitesettings
