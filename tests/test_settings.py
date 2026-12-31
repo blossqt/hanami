@@ -930,6 +930,9 @@ class UpdateClosedAppsTests(_Controlled):
                                   lambda app, staged, previous, home=None: self.placed.append(home) or ['Keytap.exe'])):
             patch.start()
             self.addCleanup(patch.stop)
+        # The controller's initial process snapshot predates the test's stand-ins.
+        # Do not inherit a real, running Keytap from the desktop.
+        c._refresh(sound=False)
 
     def start_it(self):
         self.programs.add(os.path.normcase(str(self.built)))
@@ -3420,7 +3423,9 @@ class NoiseSuppressionTests(_Controlled):
         c = self.controller
         answers, asked = [], []
         v = hanami.voice
-        with mock.patch.object(v, 'run_helper', lambda action: (asked.append(action), answers.pop(0))[1]), \
+        # Check the immediate notification, independent of a game on the host PC.
+        with mock.patch.object(self.suitetheme, 'quiet_now', return_value=False), \
+                mock.patch.object(v, 'run_helper', lambda action: (asked.append(action), answers.pop(0))[1]), \
                 mock.patch.object(v, 'cable_state', lambda: (False, False)), \
                 mock.patch.object(v, 'cable_bundled', lambda folder=None: True), \
                 mock.patch.object(v, 'microphones', lambda: []):

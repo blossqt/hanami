@@ -36,6 +36,8 @@ a = Analysis(
     datas=[(os.path.join(app_dir, 'hanami', 'ui', 'app_icons'), os.path.join('hanami', 'ui', 'app_icons')),
            (os.path.join(app_dir, 'hanami', 'ui', 'GeistSerif-Regular.ttf'), os.path.join('hanami', 'ui')), (os.path.join(app_dir, 'hanami', 'ui', 'GeistSerif-OFL.txt'), os.path.join('hanami', 'ui')),
            (os.path.join(app_dir, 'hanami', 'ui', 'blossom.bloom'), os.path.join('hanami', 'ui')),    # the windows' flower
+           (os.path.join(app_dir, 'hanami', 'ui', 'ukon-petals.bloom'), os.path.join('hanami', 'ui')),
+           (os.path.join(app_dir, 'hanami', 'ui', 'ukon-progress.bloom'), os.path.join('hanami', 'ui')),
            (os.path.join(app_dir, 'hanami', 'ui', 'panel.bloom'), os.path.join('hanami', 'ui'))],       # the edge panel's
     hiddenimports=hiddenimports,
     hookspath=[],

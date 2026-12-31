@@ -270,7 +270,7 @@ class _EdgeTab(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip('Edge panel. Click to open, or drag to move.')
+        self.setToolTip('Click to open the edge panel. Drag to move it or drop files to send them.')
         self.edge = 'right'
         self._press: float | None = None
         self._moving = False
@@ -321,7 +321,10 @@ class _EdgeTab(QWidget):
         c = theme.colors()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        lit = self._hover or self._moving
+        # Windows hit-tests translucent windows by pixel. Keep the two-pixel
+        # visual margin targetable when a file is held against the screen edge.
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
+        lit = self._hover or self._moving or self.property('fileDrag')
         width = self.thickness + 2 if lit else self.thickness
         x = self.width() - width - 2 if self.edge == 'right' else 2
         bar = QRectF(x, 1, width, self.height() - 2)
@@ -1358,7 +1361,7 @@ class EdgePanel(QWidget):
             if self._hushed:
                 return
         point = pointer()
-        if self._dragging or self._tab_dragging:
+        if self._dragging or self._tab_dragging or self.tab.property('fileDrag') or self.property('fileDrag'):
             return
         if self.isVisible() and not self._leaving:
             near = self.frameGeometry().adjusted(-24, -24, 24, 24)

@@ -650,6 +650,8 @@ class Controller(QObject):
         self._not_newest: set[str] = set()          # apps with no version stamp, known not to be the newest release
         self._sensors_busy = ''                     # what Hanami Sensors' setup is doing, while it runs
         self._quitting = False
+        self.drop_window = None
+        self.quick_drop = None
         self.voice = voice.Engine()                 # noise suppression's engine
         self._voice_watch = QTimer(self, interval=VOICE_WATCH)
         self._voice_watch.timeout.connect(self._watch_voice)
@@ -692,6 +694,9 @@ class Controller(QObject):
         self.sound_popup: SoundPopup | None = None
         self._unmatched = ''                            # an output in use that is neither chosen one
         self.panel = EdgePanel(quiet=self._panel_quiet)
+        from .ui.dropwindow import DropTarget
+        self._panel_drop_targets = [DropTarget(surface, edge=self._edge_drop)
+                                    for surface in (self.panel, self.panel.tab)]
         self.panel.open_app.connect(self.open_app)
         self.panel.open_hanami.connect(self.show_window)
         self.panel.output_clicked.connect(self.choose_output)
@@ -1822,7 +1827,11 @@ class Controller(QObject):
         Until 0.1.63 any open window did, and the update waited for as long as one stayed open."""
         used = [w for w in (self.window, self.settings_window) if w is not None and w.isVisible() and w.isActiveWindow()]
         panel_out = self.panel is not None and self.panel.isVisible()
+        sharing = getattr(self, 'drop_window', None)
+        quick = getattr(self, 'quick_drop', None)
         return bool(theme.quiet_now() or win32.fullscreen_in_front() or used or panel_out
+                    or (quick and quick.isVisible())
+                    or (sharing and (sharing.busy or sharing.isVisible() or sharing.bridge.session))
                     or any(not (job.closed_app_update and job.phase in ('wait', 'download')) for job in self.jobs.values()))
 
     def _open_windows(self) -> str:
@@ -2281,8 +2290,11 @@ class Controller(QObject):
                        if not self.is_running(app.name) and self.settings.exe(app.name) is not None]
         names = ', '.join(m.name for m in members)
         self.tray.setToolTip(f'Hanami - {names}' if names else 'Hanami')
+        sharing = getattr(self, 'drop_window', None)
+        syncing = bool(sharing and sharing.bridge.session)
+        sending = bool(sharing and sharing.busy)
         shape = ([(m.name, m.icon.cacheKey(), json.dumps(m.items, sort_keys=True)) for m in members],
-                 [app.name for app in not_running], self._text_keys())
+                 [app.name for app in not_running], self._text_keys(), syncing, sending)
         if shape == self._tray_shape:
             return
         menu = self._menu
@@ -2302,6 +2314,9 @@ class Controller(QObject):
         menu.addSeparator()
         menu.addAction('Copy text from the screen' + (f'	{self._text_keys()}' if self._text_keys() else ''),
                        self.copy_screen_text)
+        menu.addAction('Hanami Drop' + (' · Sending files' if sending else ''), self.show_drop)
+        if syncing:
+            menu.addAction('Stop clipboard sync', sharing.bridge.stop)
         opener = menu.addAction(icons.app_icon(), 'Open Hanami', self.show_window)
         font = QFont(opener.font())
         font.setBold(True)
@@ -2474,9 +2489,31 @@ class Controller(QObject):
                 self.install_app(name, repair=True)
         self._sync_manager(name)
 
+    def _make_drop(self):
+        if self.drop_window is None:
+            from .ui.dropwindow import DropWindow
+            self.drop_window = DropWindow()
+            self.drop_window.activity.connect(self._update_tray)
+            self.drop_window.notice.connect(lambda text: self._say('Hanami Drop', text, icons.app_icon()))
+        return self.drop_window
+
+    def show_drop(self, paths=(), point=None):
+        return self._make_drop().present(paths, point)
+
+    def _edge_drop(self, source, kind, paths, point):
+        if self.quick_drop is None:
+            if not paths or self._panel_quiet():
+                return False
+            from .ui.quickdrop import QuickDrop
+            self.quick_drop = QuickDrop(self._make_drop())
+        return self.quick_drop.drag(source, kind, paths, point)
+
     def _make_window(self) -> LauncherWindow:
         if self.window is None:
             self.window = LauncherWindow()
+            self.window.drop_requested.connect(self.show_drop)
+            from .ui.dropwindow import DropTarget
+            self._launcher_drop_target = DropTarget(self.window, self.show_drop)
             self.window.home.custom = self.settings.home_pins
             self.window.home.pins_changed.connect(self.settings.set_home_pins)
             self.window.sound.setVisible(self.settings.window_sound)
@@ -2714,6 +2751,10 @@ class Controller(QObject):
 
     def quit(self) -> None:
         self._quitting = True
+        if getattr(self, 'quick_drop', None):
+            self.quick_drop.clear()
+        if getattr(self, 'drop_window', None):
+            self.drop_window.shutdown()
         self._voice_watch.stop()
         try:
             self.voice.stop()                       # (it would end with Hanami anyway: its --parent)
@@ -2811,6 +2852,14 @@ def self_test(argv: list[str]) -> int:
     try:
         icons.render_app_icon(32)
         LauncherWindow().grab()                  # painted, never shown
+        from .ui.dropwindow import DropWindow
+        from .ui.ukon import drawings
+        from .ui.quickdrop import QuickDrop
+        drop_window = DropWindow()
+        drop_window.grab()
+        QuickDrop(drop_window)
+        drawings('petals').image('classic-cream', 0, False)
+        drawings('progress').image('open', 0, False)
         SettingsWindow([], False, (True, True, False)).grab()
         EdgePanel().grab()
         ScreenText()

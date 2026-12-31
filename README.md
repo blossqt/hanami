@@ -11,6 +11,40 @@ and run it. Open Hanami from the Start menu. Its window lists every suite app:
 click **Install** on the ones you want. On its first start Hanami adds itself
 to the Start menu.
 
+## Hanami Drop
+
+Open **Hanami Drop** from the paper plane on Home, the tray menu or Ctrl+K.
+Use Tailscale for Windows on this PC and connect the destination to the same
+personal Tailscale account. Select **Refresh** to update online and offline
+devices. The list also identifies the PC waiting for sync or currently syncing.
+
+- **Quick Drop.** Enable [Taildrop](https://tailscale.com/kb/1106/taildrop) on
+  your network. Drag files onto Hanami's edge tab or open edge panel. Your
+  available devices appear as icons. Check the highlighted name and address,
+  then release on that icon to send immediately. Move away to cancel the drag.
+  The receiving phone or computer needs Tailscale. Hanami is optional there.
+- **Review before sending.** Drop local files on the launcher or Hanami Drop,
+  or use **Choose files**. Check the device and files, then select **Send files**.
+  Use regular files with distinct names. Folders and links are unsupported.
+  Both methods show a blossom opening as Taildrop reads the files. The last
+  percent waits for Taildrop to confirm success. Cancelling leaves completed
+  transfers in place.
+- **Clipboard sync.** Run a version of Hanami with Drop on both Windows PCs.
+  Select the other PC on each one. For screenshots, turn on **Include images**
+  on both PCs before selecting **Start sync** on each. If either PC leaves
+  images off, only plain text can sync. The two
+  PCs must be able to communicate over Tailscale on TCP port 47839. Hanami
+  listens only on the lower of the two Tailscale IPv4 addresses and checks the
+  selected device identity. It does not change firewall rules.
+
+Sync is off by default. Once connected, newly copied plain text up to 64 KiB
+replaces the other PC's clipboard. Optional images are limited to 16,777,216
+pixels and 8,192 pixels per side. File lists, earlier copies and items marked
+private by apps such as Keytap are skipped. Screenshots and ordinary text can
+contain passwords. Stop sync before copying sensitive information. Closing the
+window leaves sync running. Choose **Stop sync** in Hanami Drop or **Stop
+clipboard sync** in the tray menu, or quit Hanami to end the session.
+
 ## Installing and updating
 
 Hanami installs each app from its newest GitHub release into a folder of its

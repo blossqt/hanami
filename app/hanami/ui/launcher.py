@@ -771,6 +771,7 @@ class LauncherWindow(QWidget):
     check_updates = Signal()
     exe_chosen = Signal(str, str)
     settings_clicked = Signal()
+    drop_requested = Signal()
     settings_page_requested = Signal(str)
     output_clicked = Signal(str)        # 'speakers' or 'headphones'
 
@@ -812,6 +813,7 @@ class LauncherWindow(QWidget):
         top.addStretch(1)
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
+        self.search.setAcceptDrops(False)
         self.search.setMaximumWidth(390)
         self.search.setMinimumHeight(38)
         self.search.setFont(theme.font(10))
@@ -828,6 +830,14 @@ class LauncherWindow(QWidget):
         self.sound = SoundToggle()
         self.sound.chosen.connect(self.output_clicked)
         top.addWidget(self.sound, 0, Qt.AlignVCenter)
+        self.drop_button = QToolButton()
+        self.drop_button.setObjectName('settingsButton')
+        self.drop_button.setToolTip('Hanami Drop · Send files and sync clipboard')
+        self.drop_button.setAccessibleName('Hanami Drop')
+        self.drop_button.setCursor(Qt.PointingHandCursor)
+        self.drop_button.setFixedSize(38, 38)
+        self.drop_button.clicked.connect(self.drop_requested)
+        top.addWidget(self.drop_button, 0, Qt.AlignVCenter)
         self.settings = QToolButton()
         self.settings.setObjectName('settingsButton')
         self._settings_icon()
@@ -1031,6 +1041,7 @@ class LauncherWindow(QWidget):
         if self.category == 'All' and len(query) >= 2:
             from .settings import SettingsWindow
             actions = [('grid', 'Manage apps', 'install remove repair uninstall library'),
+                       ('send', 'Hanami Drop', 'hanami drop send files transfer tailscale taildrop clipboard sync'),
                        ('refresh', 'Check for updates', 'check for updates versions download')]
             matches = []
             for mark, title in SettingsWindow.PAGES:
@@ -1055,6 +1066,8 @@ class LauncherWindow(QWidget):
         title = item.data(Qt.UserRole)
         if title == 'Manage apps':
             self.manage_apps.emit('')
+        elif title == 'Hanami Drop':
+            self.drop_requested.emit()
         elif title == 'Check for updates':
             self.settings_page_requested.emit('Updates')
             if not self._checking:
@@ -1316,6 +1329,12 @@ class LauncherWindow(QWidget):
         self._fit()
 
     def _settings_icon(self) -> None:
+        # The theme can change after a test window or a replaced launcher has been destroyed.
+        from shiboken6 import isValid
+        if not isValid(self.drop_button):
+            return
+        self.drop_button.setIcon(suiteicons.icon('send', theme.colors().text, 18))
+        self.drop_button.setIconSize(QSize(18, 18))
         self.search_mark.setIcon(suiteicons.icon('search', theme.soft_text(), 16))
         self._schedule_refresh()
         self.settings.setIcon(suiteicons.icon('gear', theme.colors().text, 18))
