@@ -5,12 +5,15 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+from PySide6.QtGui import QColor, QLinearGradient, QPainter
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import drop
 from . import icons, suiteicons, suitesettings as ui, theme, ukon
 from .clipbridge import ClipboardBridge
+from .dropstyle import DeviceButton
+from .suitebloom import Blossom
 from .suitetoast import ask
 
 
@@ -66,6 +69,10 @@ class DropTarget(QObject):
     @staticmethod
     def _highlight(widget, active):
         widget.setProperty('fileDrag', active)
+        if isinstance(widget, DropWindow):
+            widget.empty.setProperty('dragging', active)
+            widget.empty.style().unpolish(widget.empty)
+            widget.empty.style().polish(widget.empty)
         widget.update()
 
 
@@ -101,7 +108,7 @@ class DropWindow(QWidget):
     _sent = Signal(int)
     _meter = Signal(int)
     _finished = Signal(str)
-    direct_progress = Signal(int, str, bool)
+    transfer_progress = Signal(int, str, bool)
     activity = Signal()
     notice = Signal(str)
 
@@ -110,11 +117,17 @@ class DropWindow(QWidget):
         self.setObjectName('settings')
         self.setWindowTitle('Hanami Drop')
         self.setWindowIcon(icons.app_icon())
-        self.resize(542, 596)
+        self.resize(588, 668)
         self.setMinimumSize(420, 360)
         theme.frost(self)
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 0), nudge=(95, -221),
+                               strength=(.86, .61), dims=False, bed=False)
         theme.closes_on_escape(self)
-        theme.restyle(self, self._style)
+        self.cards = {}
+        self.last_percent = 0
+        self.transfer_text = ''
+        self.transport = 'Taildrop'
+        self.statuses = []
         self.paths = ()
         self.active_paths = ()
         self.destination = None
@@ -133,53 +146,96 @@ class DropWindow(QWidget):
         body = QWidget()
         root.addWidget(ui.scrolled(body))
         layout = QVBoxLayout(body)
-        layout.setSpacing(16)
+        layout.setSpacing(14)
         layout.setContentsMargins(22, 20, 22, 20)
         title = QHBoxLayout()
+        title.setSpacing(12)
         logo = QLabel()
-        logo.setPixmap(icons.render_app_icon(32))
+        logo.setPixmap(icons.render_app_icon(40))
         title.addWidget(logo)
-        title.addSpacing(4)
-        heading = ui.label('Hanami Drop', 18)
-        heading.setFont(theme.serif(18))
-        title.addWidget(heading)
+        title.addWidget(ui.heading('Hanami Drop', 20))
         title.addStretch()
         self.refresh = _button('Refresh', self.discover)
         self.refresh.setAccessibleName('Refresh devices')
         title.addWidget(self.refresh)
         layout.addLayout(title)
+
+        header = QHBoxLayout()
+        header.addWidget(ui.heading('Send to', 15))
+        header.addStretch()
+        self.address = ui.label('', ui.SMALL)
+        header.addWidget(self.address)
         self.devices = QComboBox()
-        self.devices.setAccessibleName('Destination device')
+        self.devices.setAccessibleName('All devices')
         self.devices.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.devices.setMinimumHeight(36)
-        self.devices.setPlaceholderText('Choose a device')
+        self.devices.setMinimumHeight(34)
+        self.devices.setPlaceholderText('All devices')
         self.devices.currentIndexChanged.connect(self._controls)
-        layout.addWidget(self.devices)
+        header.addWidget(self.devices, 3)
+        layout.addLayout(header)
+        self.card_row = QHBoxLayout()
+        self.card_row.setSpacing(10)
+        layout.addLayout(self.card_row)
         self.network = ui.note('')
+        self.network.setTextFormat(Qt.PlainText)
+        self.network.hide()
         layout.addWidget(self.network)
-        section, box = ui.section('Send files')
-        layout.addWidget(section)
-        self.tip = ui.note('')
-        box.addWidget(self.tip)
+
+        self.file_section, box = ui.section('')
+        self.file_section.setObjectName('transfer')
+        layout.addWidget(self.file_section)
+        self.choose = _button('Choose files…', self._choose)
+        self.clear = _button('Clear', self._clear)
+        self.send = _button('Send files', self._send)
+        self.send.setProperty('role', 'primary')
+        self.files_title = ui.label('Files')
+        self.files_title.setFont(theme.text('heading'))
+        files_heading = QHBoxLayout()
+        files_heading.addWidget(self.files_title)
+        files_heading.addStretch()
+        files_heading.addWidget(self.clear)
+        files_heading.addWidget(self.choose)
+        box.addLayout(files_heading)
+        self.empty = _button('Drop files here', self._choose)
+        self.empty.setObjectName('dropTarget')
+        self.empty.setAccessibleName('Choose files to send')
+        self.empty.setFixedHeight(73)
+        box.addWidget(self.empty)
         self.files = QListWidget()
         self.files.setObjectName('list')
-        self.files.setSpacing(2)
+        self.files.setSpacing(1)
         self.files.setAccessibleName('Files to send')
-        self.files.setFixedHeight(88)
+        self.files.setFixedHeight(73)
         self.files.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.files.setTextElideMode(Qt.ElideMiddle)
         self.files.hide()
         box.addWidget(self.files)
         controls = QHBoxLayout()
-        self.choose = _button('Choose files…', self._choose)
-        self.clear = _button('Clear', self._clear)
-        self.send = _button('Send files', self._send)
-        self.send.setProperty('role', 'primary')
-        controls.addWidget(self.choose)
-        controls.addWidget(self.clear)
+        controls.setSpacing(12)
+        self.method = QComboBox()
+        self.method.setAccessibleName('Transfer method')
+        self.method.addItems(['Taildrop', 'LocalSend'])
+        self.method.setMinimumHeight(34)
+        self.method.setToolTip('Quick Drop at the screen edge always uses Taildrop.')
+        self.pin = QLineEdit()
+        self.pin.setPlaceholderText('PIN')
+        self.pin.setToolTip('Enter a PIN only if LocalSend requires one.')
+        self.pin.setAccessibleName('LocalSend PIN')
+        self.pin.setEchoMode(QLineEdit.Password)
+        self.pin.setMaxLength(32)
+        self.pin.setMaximumWidth(132)
+        self.pin.setMinimumWidth(72)
+        self.method.currentIndexChanged.connect(self._controls)
+        self.method.currentIndexChanged.connect(self.pin.clear)
+        self.devices.currentIndexChanged.connect(self.pin.clear)
+        controls.addWidget(self.method)
+        controls.addWidget(self.pin)
         controls.addStretch()
         controls.addWidget(self.send)
         box.addLayout(controls)
+        self.tip = ui.note('')
+        self.tip.setTextFormat(Qt.PlainText)
+        box.addWidget(self.tip)
         self.status = ui.note('')
         self.status.setTextFormat(Qt.PlainText)
         self.status.hide()
@@ -189,26 +245,68 @@ class DropWindow(QWidget):
         transfer.addWidget(self.flower)
         transfer.addWidget(self.status, 1)
         box.addLayout(transfer)
-        section, box = ui.section('Clipboard sync')
+        section, box = ui.section('')
         layout.addWidget(section)
+        sync_header = QHBoxLayout()
+        self.sync_icon = QLabel()
+        sync_header.addWidget(self.sync_icon)
+        sync_label = ui.label('Clipboard sync')
+        sync_label.setFont(theme.text('heading'))
+        sync_header.addWidget(sync_label)
+        sync_header.addStretch()
+        self.sync = _button('Start sync', self._toggle_sync)
+        sync_header.addWidget(self.sync)
+        box.addLayout(sync_header)
         self.sync_note = ui.note('')
         self.sync_note.setTextFormat(Qt.PlainText)
         box.addWidget(self.sync_note)
-        row, self.images = ui.switch('Include images', 'Turn on for both PCs to share screenshots.', False)
+        row, self.images = ui.switch('Include images', 'Enable on both PCs to share screenshots.', False)
         box.addWidget(row)
-        self.sync = _button('Start sync', self._toggle_sync)
-        box.addWidget(self.sync, 0, Qt.AlignLeft)
         layout.addStretch()
+        theme.restyle(self, self._style)
         self._controls()
         self._target = DropTarget(self, self.present)
 
-    @staticmethod
-    def _style():
-        ink = theme.colors().text.name()
-        return ui.style() + theme.glass_buttons() + f"""
-            QComboBox, QListWidget#list {{ color: {ink}; }}
-            QComboBox:disabled {{ color: {theme.colors().dim.name()}; }}
+    def _style(self):
+        c, ink = theme.colors(), theme.ink()
+        self.refresh.setIcon(suiteicons.icon('refresh', ink, 16))
+        self.empty.setIcon(suiteicons.icon('upload', ink, 18))
+        self.choose.setIcon(suiteicons.icon('folder', ink, 16))
+        self.sync_icon.setPixmap(suiteicons.pixmap('clipboard', ink, 19))
+        self._send_icon()
+        for row in range(self.files.count()):
+            self.files.item(row).setIcon(suiteicons.icon('file', ink, 16))
+        return ui.style() + theme.panel_css('QFrame#transfer', 12) + theme.glass_buttons() + f"""
+            QComboBox, QListWidget#list {{ color: {theme.css(c.text)}; }}
+            QComboBox:disabled {{ color: {theme.css(c.dim)}; }}
+            QPushButton#dropTarget {{
+                color: {ink}; border: 1px dashed {theme.css(c.edge)}; border-radius: 12px;
+                background: {theme.css(c.chip)}; padding: 4px;
+            }}
+            QPushButton#dropTarget:hover, QPushButton#dropTarget[dragging="true"] {{
+                background: {theme.ACCENT}; color: {theme.ON_ACCENT}; border: 1px solid {theme.ROSE};
+            }}
+            QListWidget#list::item {{ border-radius: 6px; padding-left: 4px; }}
+            QListWidget#list::item:selected {{ background: {theme.ACCENT}; color: {theme.ON_ACCENT}; }}
+            QPushButton#dropTarget[keyed="true"] {{ background: {theme.keyed_face()}; }}
         """
+
+    def _send_icon(self):
+        self.send.setIcon(suiteicons.icon('close_x' if self.busy else 'send', theme.primary_ink(), 16))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setClipRegion(event.region())
+        self.blossom.paint(p, event.region())
+        wash = QLinearGradient(0, 0, 0, 146)
+        color = QColor(theme.colors().card)
+        color.setAlpha(185 if theme.glass_on() else 216)
+        wash.setColorAt(0, color)
+        wash.setColorAt(.55, color)
+        color.setAlpha(0)
+        wash.setColorAt(1, color)
+        p.fillRect(self.rect(), wash)
 
     @property
     def busy(self):
@@ -247,6 +345,7 @@ class DropWindow(QWidget):
 
     def _show_devices(self, local, peers, problem):
         selected = self.devices.currentData()
+        self.pin.clear()
         self.local = local
         self.devices.blockSignals(True)
         self.devices.clear()
@@ -258,8 +357,8 @@ class DropWindow(QWidget):
             self.devices.addItem(suiteicons.icon(mark, theme.ink(), 16), peer.label, peer)
             if not peer.online:
                 self.devices.model().item(self.devices.count() - 1).setEnabled(False)
-        self._device_status()
         self.devices.setCurrentIndex(index)
+        self._device_status()
         self.devices.blockSignals(False)
         if not problem and not any(p.online for p in peers):
             problem = 'No other devices are online. Connect another device to your Tailscale account.'
@@ -270,6 +369,7 @@ class DropWindow(QWidget):
 
     def _device_status(self):
         session = self.bridge.session
+        self.statuses = []
         for index in range(self.devices.count()):
             peer = self.devices.itemData(index)
             status = 'Online' if peer.online else 'Offline'
@@ -278,34 +378,76 @@ class DropWindow(QWidget):
                     status = 'Syncing'
                 elif peer.online:
                     status = 'Waiting for sync'
+            self.statuses.append(status)
             self.devices.setItemText(index, f'{peer.name} · {status} · {peer.system} · {peer.address}')
+
+    def _select_card(self, index):
+        self.devices.setCurrentIndex(index)
+        self.cards[index].setChecked(True)
+
+    def _show_cards(self):
+        # Keep up to three devices one click away. A longer list can be searched
+        # by keyboard in the native combo, with the chosen device always in view.
+        total = self.devices.count()
+        active = self.devices.currentIndex()
+        indices = list(range(min(3, total)))
+        if active >= 3:
+            indices[-1] = active
+        if list(self.cards) != indices or any(b.peer != self.devices.itemData(i) for i, b in self.cards.items()):
+            for card in self.cards.values():
+                self.card_row.removeWidget(card)
+                card.hide()
+                card.deleteLater()
+            self.cards.clear()
+            for index in indices:
+                card = DeviceButton(self.devices.itemData(index), self.statuses[index])
+                card.clicked.connect(lambda checked, i=index: self._select_card(i))
+                card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+                self.cards[index] = card
+                self.card_row.addWidget(card, 1)
+        for index, card in self.cards.items():
+            card.setChecked(index == active)
+            card.set_status(self.statuses[index])
+            card.setEnabled(self.devices.isEnabled() and card.peer.online)
+        self.devices.setVisible(total > 3)
+        self.address.setVisible(total <= 3)
+        self.address.setText(self.devices.currentData().address if active >= 0 else '')
 
     def _controls(self):
         peer = self.devices.currentData()
         available = bool(self.refresh.isEnabled() and peer and peer.online)
         self.devices.setEnabled(not self.busy and self.refresh.isEnabled() and self.devices.count() > 0)
+        self._show_cards()
+        self._send_icon()
         self.refresh.setVisible(not self.busy)
         self.send.setText('Cancel transfer' if self.busy else 'Send files')
-        self.send.setEnabled(not self.cancel.is_set() if self.busy else bool(self.paths and available and peer.files))
+        use_local = self.method.currentText() == 'LocalSend'
+        self.method.setVisible(not self.busy)
+        self.pin.setVisible(use_local and not self.busy)
+        self.send.setEnabled(not self.cancel.is_set() if self.busy else
+                             bool(self.paths and available and (use_local or peer.files)))
         self.choose.setEnabled(not self.busy)
         self.clear.setVisible(bool(self.paths))
         self.clear.setEnabled(not self.busy)
-        self.tip.setVisible(not self.paths or bool(peer and not peer.files))
-        self.tip.setText('Enable Taildrop on your network to send files to this device.' if peer and not peer.files
-                         else 'Drop files here to review them. Drop on a device at the screen edge to send immediately.')
+        self.empty.setVisible(not self.paths)
+        self.empty.setEnabled(not self.busy)
+        self.tip.setText('Open LocalSend on the other device. Enter a PIN if required.' if use_local else
+                         'Enable Taildrop on your network or choose LocalSend.' if peer and not peer.files else '')
+        self.tip.setVisible(bool(self.tip.text()) and not self.busy)
         self.images.setEnabled(not self.bridge.session and bool(available and peer.system == 'Windows'))
         if not self.bridge.session:
             self.sync.setEnabled(available and peer.system == 'Windows')
-            self.sync_note.setText('Start sync on both PCs to share copied text. Sync ends when you quit Hanami.'
+            self.sync_note.setText('Start sync on both PCs to share copied text.'
                                    if peer and peer.system == 'Windows' else
-                                   'Choose a Windows PC to share copied text. Both PCs need Hanami.')
+                                   'Choose a Windows PC running Hanami to share copied text.')
 
     def _set_files(self, paths):
         self.paths = paths
+        self.files_title.setText(f'Files ({len(paths)})' if paths else 'Files')
         self.files.clear()
         for path in paths:
             item = QListWidgetItem(suiteicons.icon('file', theme.ink(), 16), path.name)
-            item.setSizeHint(QSize(0, 29))
+            item.setSizeHint(QSize(0, 28))
             item.setToolTip(str(path))
             self.files.addItem(item)
         self.files.setVisible(bool(paths))
@@ -333,7 +475,7 @@ class DropWindow(QWidget):
             return
         if not self.send.isEnabled():
             return
-        self._begin(self.paths, self.devices.currentData())
+        self._begin(self.paths, self.devices.currentData(), method=self.method.currentText())
 
     def send_direct(self, paths, peer, point):
         if self.busy or not paths or not peer.online or not peer.files:
@@ -342,8 +484,11 @@ class DropWindow(QWidget):
         self._throw(point)
         return True
 
-    def _begin(self, paths, peer, direct=False):
+    def _begin(self, paths, peer, direct=False, method='Taildrop'):
         self.active_paths, self.destination, self.direct = paths, peer, direct
+        self.transport = method
+        pin = self.pin.text() if method == 'LocalSend' else ''
+        self.pin.clear()
         self.cancel = cancel = threading.Event()
         self.done = 0
         self._controls()
@@ -352,7 +497,11 @@ class DropWindow(QWidget):
 
         def deliver():
             try:
-                drop.send_files(paths, peer, cancel, self._sent.emit, self._meter.emit)
+                if method == 'LocalSend':
+                    from .. import localsend
+                    localsend.send_files(paths, peer, cancel, self._sent.emit, self._meter.emit, pin)
+                else:
+                    drop.send_files(paths, peer, cancel, self._sent.emit, self._meter.emit)
                 self._finished.emit('')
             except drop.Unavailable as error:
                 self._finished.emit(str(error))
@@ -369,13 +518,20 @@ class DropWindow(QWidget):
         count = len(self.active_paths)
         if not self.busy or self.cancel.is_set():
             return
-        text = f'Sending {min(count, self.done + 1)} of {count} to {self.destination.name}'
-        if self.direct:
-            self.direct_progress.emit(percent, text, False)
+        self.last_percent = percent
+        if percent == drop.CONFIRMING:
+            text = f'Waiting for {self.transport} to confirm delivery to {self.destination.name}…'
+        elif percent == drop.AWAITING_ACCEPT:
+            text = f'Accept the transfer in LocalSend on {self.destination.name}.'
+        else:
+            text = f'Sending {min(count, self.done + 1)} of {count} to {self.destination.name}'
+        self.transfer_text = text
+        self.transfer_progress.emit(percent, text, False)
         if self.isVisible() or not self.direct:
-            self.flower.setPixmap(blossom(percent, self.devicePixelRatioF(), 46))
+            frame = 99 if percent == drop.CONFIRMING else max(0, percent)
+            self.flower.setPixmap(blossom(frame, self.devicePixelRatioF(), 46))
             self.flower.show()
-        self._message(f'{text} · {percent}%')
+        self._message(text if percent < 0 else f'{text} · {percent}%')
 
     def _finish(self, error):
         remaining = self.active_paths[self.done:]
@@ -393,8 +549,8 @@ class DropWindow(QWidget):
         else:
             noun = 'file' if self.done == 1 else 'files'
             self._message(f'Sent {self.done} {noun} to {name}.')
+        self.transfer_progress.emit(-1 if remaining else 100, self.status.text(), True)
         if self.direct:
-            self.direct_progress.emit(-1 if remaining else 100, self.status.text(), True)
             self.direct = False
         elif not self.isVisible():
             self.notice.emit('Open Hanami Drop to review unsent files.' if remaining else 'Files sent.')
@@ -445,6 +601,7 @@ class DropWindow(QWidget):
             self.burst.stop()
 
     def closeEvent(self, event):
+        self.pin.clear()
         if not self.busy:
             self._clear()
         super().closeEvent(event)

@@ -13,10 +13,11 @@ to the Start menu.
 
 ## Hanami Drop
 
-Open **Hanami Drop** from the paper plane on Home, the tray menu or Ctrl+K.
+Open **Hanami Drop** from the paper plane on Home or the edge panel's Apps
+page. You can also use the tray menu or Ctrl+K.
 Use Tailscale for Windows on this PC and connect the destination to the same
 personal Tailscale account. Select **Refresh** to update online and offline
-devices. The list also identifies the PC waiting for sync or currently syncing.
+devices. Select a device card or use **All devices** for a longer list.
 
 - **Quick Drop.** Enable [Taildrop](https://tailscale.com/kb/1106/taildrop) on
   your network. Drag files onto Hanami's edge tab or open edge panel. Your
@@ -26,9 +27,19 @@ devices. The list also identifies the PC waiting for sync or currently syncing.
 - **Review before sending.** Drop local files on the launcher or Hanami Drop,
   or use **Choose files**. Check the device and files, then select **Send files**.
   Use regular files with distinct names. Folders and links are unsupported.
-  Both methods show a blossom opening as Taildrop reads the files. The last
-  percent waits for Taildrop to confirm success. Cancelling leaves completed
-  transfers in place.
+  The blossom opens as Taildrop reads the files. Hanami then waits for
+  confirmation. If Taildrop stalls for two minutes, check the receiving
+  device before trying again. Cancelling leaves completed transfers in place.
+  Dragging another file while a transfer is running shows the chooser again.
+  Finish or cancel the current transfer before starting another.
+- **LocalSend.** In the main Drop window, choose **LocalSend** instead of
+  Taildrop. Open LocalSend on the receiving device with HTTPS enabled on
+  port 53317. Enter its PIN if required, select **Send files**, then accept
+  the request on the other device. Accept the entire selection or choose
+  fewer files in Hanami. This uses [LocalSend v2](https://github.com/localsend/protocol)
+  over the selected device's Tailscale address. Hanami does not scan your LAN,
+  open a receiving port for files or automatically retry with a different method.
+  Quick Drop at the screen edge always uses Taildrop.
 - **Clipboard sync.** Run a version of Hanami with Drop on both Windows PCs.
   Select the other PC on each one. For screenshots, turn on **Include images**
   on both PCs before selecting **Start sync** on each. If either PC leaves

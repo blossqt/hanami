@@ -24,7 +24,7 @@ from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QRect, Qt, QUrl, 
 from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QImage
 from PySide6.QtWidgets import QApplication, QWidget
 
-from hanami import clipsync, drop
+from hanami import clipsync, drop, localsend
 from hanami.ui import clipbridge, dropwindow, quickdrop, theme
 from hanami.ui.burst import LASTS, PetalBurst
 
@@ -146,7 +146,24 @@ class Discovery(unittest.TestCase):
                 patch.object(drop.subprocess, 'Popen', side_effect=local_reader):
             drop.send_files([path], PHONE, threading.Event(), counts.append, meters.append)
         self.assertEqual(counts, [1])
-        self.assertEqual(meters[-3:], [50, 99, 100])
+        self.assertEqual(meters[-3:], [50, drop.CONFIRMING, 100])
+
+    def test_stalled_taildrop_exits_without_success_or_retry(self):
+        path = WORK / 'stalled.txt'
+        path.write_bytes(b'text')
+        done = Mock()
+        with patch.object(drop, 'devices', return_value=(PC, [PHONE])), \
+                patch.object(drop, 'verify', return_value=True), \
+                patch.object(drop, 'executable', return_value='fake'), \
+                patch.object(drop, '_STALL_SECONDS', 0), \
+                patch.object(drop.subprocess, 'Popen') as launch:
+            proc = launch.return_value.__enter__.return_value
+            proc.poll.return_value = None
+            with self.assertRaisesRegex(drop.Unavailable, 'before retrying'):
+                drop.send_files([path], PHONE, threading.Event(), done, Mock())
+            proc.kill.assert_called_once()
+            launch.assert_called_once()
+            done.assert_not_called()
 
 
 class NetworkTests(unittest.TestCase):
@@ -437,6 +454,47 @@ class DropUiTests(unittest.TestCase):
         self.assertIsNone(d.bridge.session)
         self.assertFalse(d.paths)
 
+    def test_device_cards_switch_refresh_and_offline(self):
+        d = self.dialog
+        d.cards[1].click()
+        self.assertEqual(d.devices.currentData(), PHONE)
+        self.assertEqual(d.address.text(), PHONE.address)
+        d.cards[0].click()
+        self.assertTrue(d.cards[0].isChecked())
+        self.assertFalse(d.cards[1].isChecked())
+        extra = [replace(PHONE, id=str(i), name=f'phone{i}') for i in range(4)]
+        d._show_devices(PC, extra, '')
+        self.assertTrue(d.devices.isVisible())
+        d.devices.setCurrentIndex(3)
+        self.assertEqual(d.cards[3].peer, extra[3])
+        d.cards[0].click()
+        self.assertEqual(list(d.cards), [0, 1, 2])
+        d._show_devices(PC, [replace(PHONE, online=False, files=False)], '')
+        self.assertFalse(d.cards[0].isEnabled())
+        self.assertFalse(d.devices.isVisible())
+
+    def test_localsend_is_explicit_and_pin_clears_on_destination_change(self):
+        d = self.dialog
+        device = replace(PHONE, files=False)
+        d._show_devices(PC, [LAPTOP, device], '')
+        d.cards[1].click()
+        d._set_files((WORK / 'to-send',))
+        self.assertFalse(d.send.isEnabled())
+        d.method.setCurrentIndex(1)
+        d.pin.setText('1234')
+        d.cards[0].click()
+        self.assertEqual(d.pin.text(), '')
+        d.cards[1].click()
+        self.assertTrue(d.send.isEnabled())
+        with patch.object(drop, 'send_files') as tail, patch.object(localsend, 'send_files',
+                side_effect=drop.Unavailable('LocalSend declined the request.')) as local:
+            d.send.click()
+            self.assertTrue(wait_for(lambda: not d.busy))
+            self.assertEqual(local.call_args.args[1], device)
+            self.assertIn('declined', d.status.text())
+            tail.assert_not_called()
+            self.assertTrue(d.paths)
+
     def test_launcher_action_and_search(self):
         from hanami.ui.launcher import LauncherWindow
         window = LauncherWindow()
@@ -567,7 +625,10 @@ class QuickDropTests(unittest.TestCase):
         self.send.side_effect = pending
         self.dispatch(q, QDropEvent, pos)
         self.assertTrue(wait_for(lambda: q.percent == 65))
-        self.assertFalse(self.dispatch(self.tab, QDragEnterEvent))
+        self.assertTrue(self.dispatch(self.tab, QDragEnterEvent))
+        self.assertTrue(q.isVisible())
+        self.assertFalse(self.dispatch(q, QDropEvent, pos))
+        self.assertEqual(q.percent, 65)
         q.cancel.click()
         self.assertTrue(wait_for(lambda: not self.dialog.busy))
         self.assertIn('cancelled', q.info)
@@ -587,11 +648,35 @@ class QuickDropTests(unittest.TestCase):
     def test_hiding_progress_does_not_cancel_or_reopen_it(self):
         q = self.quick
         self.open()
+        q.paths = ()
         q._progress(10, 'Sending', False)
         q.suppress()
         q._progress(100, 'Done', True)
         self.assertFalse(q.isVisible())
         self.assertFalse(q.dismiss.isActive())
+
+    def test_pending_confirmation_and_new_drag_on_progress_popup(self):
+        q, d = self.quick, self.dialog
+        self.open()
+        pos = q.tiles[0][0].center()
+        self.dispatch(q, QDragMoveEvent, pos)
+        def pending(paths, peer, cancel, progress, meter):
+            meter(drop.CONFIRMING)
+            cancel.wait(3)
+        self.send.side_effect = pending
+        self.assertTrue(self.dispatch(q, QDropEvent, pos))
+        self.assertTrue(wait_for(lambda: q.percent == drop.CONFIRMING))
+        self.assertIn('confirm delivery', q.info)
+        self.assertNotIn('99%', d.status.text())
+        self.assertTrue(self.dispatch(q, QDragEnterEvent))
+        self.discover.call_args.args[0](PC, [PHONE], '')
+        self.assertTrue(wait_for(lambda: len(q.tiles) == 1))
+        self.assertEqual(q.tiles[0][1], PHONE)
+        self.assertFalse(self.dispatch(q, QDropEvent, q.tiles[0][0].center()))
+        self.assertTrue(q.cancel.isVisible())
+        q.cancel.click()
+        self.assertTrue(wait_for(lambda: not d.busy))
+        self.send.assert_called_once()
 
     def test_both_edges_on_negative_monitor_and_page_turn(self):
         q = self.quick

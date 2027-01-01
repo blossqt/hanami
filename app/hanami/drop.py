@@ -1,4 +1,4 @@
-"""Hanami Drop. File delivery belongs to Taildrop. No file server or local copies."""
+"""Hanami Drop. Tailscale discovery, shared file checks and Taildrop delivery."""
 from __future__ import annotations
 
 import ipaddress
@@ -6,11 +6,15 @@ import json
 import os
 import stat
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 _TAILNET = ipaddress.ip_network('100.64.0.0/10')
 _FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+_STALL_SECONDS = 120
+CONFIRMING = -2  # Taildrop has read the file. Its command has not returned yet.
+AWAITING_ACCEPT = -3
 
 
 class Unavailable(Exception):
@@ -133,13 +137,17 @@ def _check_file(path):
         raise Unavailable('A file is missing or unavailable. Choose the files again.') from None
 
 
-def send_files(paths, peer, cancel, progress, meter=None):
-    """One cancellable Taildrop process at a time. Only count successful deliveries."""
+def file_sizes(paths):
     if not local_files(paths):
         raise Unavailable('Choose files on this PC.')
     if len({p.name.casefold() for p in paths}) != len(paths):
         raise Unavailable('Choose files with different names.')
-    sizes = [_check_file(path) for path in paths]
+    return [_check_file(path) for path in paths]
+
+
+def send_files(paths, peer, cancel, progress, meter=None):
+    """One cancellable Taildrop process at a time. Only count successful deliveries."""
+    sizes = file_sizes(paths)
     total, completed = sum(sizes), 0
     _, peers = devices()
     if not peer.online or not peer.files or peer not in peers:
@@ -162,15 +170,23 @@ def send_files(paths, peer, cancel, progress, meter=None):
             with path.open('rb', buffering=0) as source, subprocess.Popen(
                     command, stdin=source, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     creationflags=_FLAGS) as proc:
-                previous = -1
+                previous = position = -1
+                last_activity = time.monotonic()
                 while proc.poll() is None:
                     if cancel.wait(0.15):
                         if proc.poll() is None:
                             proc.kill()
                             return
                         break
-                    if meter and total:
-                        percent = min(99, (completed + source.tell()) * 100 // total)
+                    offset = source.tell()
+                    if offset != position:
+                        position, last_activity = offset, time.monotonic()
+                    elif time.monotonic() - last_activity >= _STALL_SECONDS and proc.poll() is None:
+                        proc.kill()
+                        raise Unavailable('Taildrop stopped responding. Check the receiving device before retrying.')
+                    if meter:
+                        percent = (CONFIRMING if position >= sizes[index] else
+                                   min(99, (completed + position) * 100 // max(1, total)))
                         if previous != percent:
                             meter(percent)
                             previous = percent
