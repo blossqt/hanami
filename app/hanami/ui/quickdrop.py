@@ -5,7 +5,7 @@ from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QRect, QRectF, Qt, QTim
 from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import QPushButton, QWidget
 
-from .. import drop
+from .. import drop, feel
 from . import suiteicons, theme
 from .dropstyle import device_card, text
 from .dropwindow import DropTarget, blossom, find_devices
@@ -70,6 +70,7 @@ class QuickDrop(QWidget):
 
     def drag(self, source, kind, paths, point):
         if kind in (QEvent.DragEnter, QEvent.Drop) and self.blocked():
+            feel.write('edge drop', 0, 'drag blocked by panel visibility')
             self.suppress()
             return False
         if kind == QEvent.DragLeave:
@@ -118,6 +119,7 @@ class QuickDrop(QWidget):
 
     def _open(self, source, paths, point):
         self.clear(hide=source is not self)
+        feel.write('edge drop', 0, 'drag entered while busy' if self.dialog.busy else 'drag entered')
         if source is not self:
             self._anchor(source, point)
         self.paths = paths
@@ -205,15 +207,18 @@ class QuickDrop(QWidget):
     def _progress(self, percent, text, finished):
         if not self.isVisible():
             return  # Hiding the panel never interrupts a transfer already accepted.
-        if self.paths:
+        if self.paths and not finished:
             self.update()  # Do not move a target under a second drag.
             return
+        if finished:
+            # A drag started while busy must never become a send when the old job ends.
+            self.clear(hide=False)
         self.turn.stop()
         self.tiles = []
         self.paths = ()
         self.percent = percent
         self.info = text
-        self._place(372, 116)
+        self._place(372, 146 if finished and percent < 0 else 116)
         if not self.cancel.isVisible():
             self.cancel.setGeometry(262, 62, 92, 34)
         self.cancel.setEnabled(not finished and not (self.dialog.busy and self.dialog.cancel.is_set()))
@@ -243,18 +248,19 @@ class QuickDrop(QWidget):
         left, right = Qt.AlignLeft | Qt.AlignVCenter, Qt.AlignRight | Qt.AlignVCenter
         small, bold = theme.text('small'), theme.text('heading')
         if self.percent is not None:
-            waiting = self.percent in (drop.CONFIRMING, drop.AWAITING_ACCEPT)
+            waiting = self.percent in (drop.CONFIRMING, drop.AWAITING_ACCEPT, drop.CHECK_FOLDER)
             if self.percent < 0 and not waiting:
                 suiteicons.draw(p, QRectF(17, 0, 36, h), 'info', ink, 26)
                 text(p, QRect(64, 10, w - 84, h - 20), self.info, theme.text('body'),
                      c.text, left | Qt.TextWordWrap)
                 return
-            frame = 99 if self.percent == drop.CONFIRMING else max(0, self.percent)
+            frame = self.dialog.flower_frame if waiting else self.percent
             picture = blossom(frame, self.devicePixelRatioF(), 78)
             p.drawPixmap(17, 17, picture)
             text(p, QRect(99, 10, w - 115, 52), self.info, theme.text('body'), c.text, left | Qt.TextWordWrap)
             if waiting:
-                text(p, QRect(99, 63, 154, 32), 'Check your device', small, ink, left)
+                hint = 'Delivery pending' if self.percent == drop.CHECK_FOLDER else 'Check your device'
+                text(p, QRect(99, 63, 154, 32), hint, small, ink, left)
             elif self.percent == 100:
                 suiteicons.draw(p, QRectF(98, 58, 26, 34), 'check_circle', ink, 22)
                 text(p, QRect(132, 59, w - 154, 33), 'Transfer complete', bold, ink, left)

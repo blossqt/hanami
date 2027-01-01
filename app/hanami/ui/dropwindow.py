@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
@@ -9,7 +10,7 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
-from .. import drop
+from .. import drop, feel
 from . import icons, suiteicons, suitesettings as ui, theme, ukon
 from .clipbridge import ClipboardBridge
 from .dropstyle import DeviceButton
@@ -105,9 +106,9 @@ def find_devices(callback, *, include_offline=False):
 
 class DropWindow(QWidget):
     _found = Signal(object, object, str)
-    _sent = Signal(int)
-    _meter = Signal(int)
-    _finished = Signal(str)
+    _sent = Signal(object, int)
+    _meter = Signal(object, int)
+    _finished = Signal(object, str)
     transfer_progress = Signal(int, str, bool)
     activity = Signal()
     notice = Signal(str)
@@ -125,6 +126,7 @@ class DropWindow(QWidget):
         theme.closes_on_escape(self)
         self.cards = {}
         self.last_percent = 0
+        self.flower_frame = 0
         self.transfer_text = ''
         self.transport = 'Taildrop'
         self.statuses = []
@@ -471,7 +473,9 @@ class DropWindow(QWidget):
         if self.busy:
             self.cancel.set()
             self.send.setEnabled(False)
-            self._message('Cancelling the transfer…')
+            self.transfer_text = 'Cancelling the transfer…'
+            self._message(self.transfer_text)
+            self.transfer_progress.emit(self.last_percent, self.transfer_text, False)
             return
         if not self.send.isEnabled():
             return
@@ -490,37 +494,55 @@ class DropWindow(QWidget):
         pin = self.pin.text() if method == 'LocalSend' else ''
         self.pin.clear()
         self.cancel = cancel = threading.Event()
+        self._started = time.monotonic()
         self.done = 0
         self._controls()
-        self._percent(0)
+        self._percent(cancel, 0)
         self.activity.emit()
 
         def deliver():
+            # The event also identifies this transfer across queued GUI callbacks.
+            def sent(count):
+                self._sent.emit(cancel, count)
+
+            def meter(value):
+                self._meter.emit(cancel, value)
+
+            problem = ''
             try:
                 if method == 'LocalSend':
                     from .. import localsend
-                    localsend.send_files(paths, peer, cancel, self._sent.emit, self._meter.emit, pin)
+                    localsend.send_files(paths, peer, cancel, sent, meter, pin)
                 else:
-                    drop.send_files(paths, peer, cancel, self._sent.emit, self._meter.emit)
-                self._finished.emit('')
+                    drop.send_files(paths, peer, cancel, sent, meter)
             except drop.Unavailable as error:
-                self._finished.emit(str(error))
+                problem = str(error)
             except Exception:
-                self._finished.emit('Could not send the files. Check Tailscale and try again.')
+                problem = 'Delivery unconfirmed. Check the receiving device before retrying.'
+            finally:
+                self._finished.emit(cancel, problem)
 
-        self._delivery = threading.Thread(target=deliver, name='hanami-taildrop', daemon=True)
-        self._delivery.start()
+        try:
+            self._delivery = threading.Thread(target=deliver, name='hanami-drop', daemon=True)
+            self._delivery.start()
+        except (RuntimeError, OSError):
+            self._finish(cancel, 'Could not start the transfer. Try again.')
 
-    def _progress(self, count):
-        self.done = count
+    def _progress(self, transfer, count):
+        if transfer is self.cancel:
+            self.done = count
 
-    def _percent(self, percent):
-        count = len(self.active_paths)
-        if not self.busy or self.cancel.is_set():
+    def _percent(self, transfer, percent):
+        if transfer is not self.cancel or transfer.is_set():
             return
+        count = len(self.active_paths)
+        if percent != drop.CHECK_FOLDER:
+            self.flower_frame = 99 if percent == drop.CONFIRMING else max(0, percent)
         self.last_percent = percent
         if percent == drop.CONFIRMING:
             text = f'Waiting for {self.transport} to confirm delivery to {self.destination.name}…'
+        elif percent == drop.CHECK_FOLDER:
+            text = 'Check the Taildrop folder in Tailscale on Android.'
         elif percent == drop.AWAITING_ACCEPT:
             text = f'Accept the transfer in LocalSend on {self.destination.name}.'
         else:
@@ -528,15 +550,17 @@ class DropWindow(QWidget):
         self.transfer_text = text
         self.transfer_progress.emit(percent, text, False)
         if self.isVisible() or not self.direct:
-            frame = 99 if percent == drop.CONFIRMING else max(0, percent)
-            self.flower.setPixmap(blossom(frame, self.devicePixelRatioF(), 46))
+            self.flower.setPixmap(blossom(self.flower_frame, self.devicePixelRatioF(), 46))
             self.flower.show()
         self._message(text if percent < 0 else f'{text} · {percent}%')
 
-    def _finish(self, error):
+    def _finish(self, transfer, error):
+        if transfer is not self.cancel:
+            return
         remaining = self.active_paths[self.done:]
         name = self.destination.name
         self.cancel = None
+        self._delivery = None
         self.active_paths, self.destination = (), None
         self.flower.hide()
         if self.direct:
@@ -544,16 +568,17 @@ class DropWindow(QWidget):
         else:
             self._set_files(remaining)
         if remaining:
-            self._message(error or ('Transfer cancelled.' if self.direct else
-                                    'Transfer cancelled. Unsent files are still selected.'))
+            self._message(error or 'Transfer cancelled here. The file may still arrive. Check before retrying.')
         else:
             noun = 'file' if self.done == 1 else 'files'
             self._message(f'Sent {self.done} {noun} to {name}.')
+        outcome = 'confirmed' if not remaining else 'cancelled locally' if not error else 'unconfirmed'
+        feel.write('drop', time.monotonic() - self._started, f'{self.transport} {outcome}')
         self.transfer_progress.emit(-1 if remaining else 100, self.status.text(), True)
         if self.direct:
             self.direct = False
         elif not self.isVisible():
-            self.notice.emit('Open Hanami Drop to review unsent files.' if remaining else 'Files sent.')
+            self.notice.emit('Check the receiving device before retrying.' if remaining else 'Files sent.')
         self.activity.emit()
 
     def _toggle_sync(self):

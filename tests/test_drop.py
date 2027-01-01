@@ -97,9 +97,8 @@ class Discovery(unittest.TestCase):
                 patch.object(drop, 'verify', return_value=True), \
                 patch.object(drop, 'executable', return_value='tailscale.exe'), \
                 patch.object(drop.subprocess, 'Popen') as launch:
-            proc = launch.return_value.__enter__.return_value
-            proc.poll.return_value = 0
-            proc.wait.side_effect = [0, 1]
+            proc = launch.return_value
+            proc.poll.side_effect = [0, 1]
             with self.assertRaises(drop.Unavailable):
                 drop.send_files(paths, PHONE, threading.Event(), progress.append)
             self.assertEqual(progress, [1])
@@ -121,7 +120,7 @@ class Discovery(unittest.TestCase):
                     drop.send_files([path], target, cancel, self.fail)
             launch.assert_not_called()
             check.return_value = True
-            proc = launch.return_value.__enter__.return_value
+            proc = launch.return_value
             def running():
                 cancel.set()
                 return None
@@ -157,13 +156,72 @@ class Discovery(unittest.TestCase):
                 patch.object(drop, 'executable', return_value='fake'), \
                 patch.object(drop, '_STALL_SECONDS', 0), \
                 patch.object(drop.subprocess, 'Popen') as launch:
-            proc = launch.return_value.__enter__.return_value
+            proc = launch.return_value
             proc.poll.return_value = None
             with self.assertRaisesRegex(drop.Unavailable, 'before retrying'):
                 drop.send_files([path], PHONE, threading.Event(), done, Mock())
             proc.kill.assert_called_once()
             launch.assert_called_once()
             done.assert_not_called()
+
+    def test_android_stalls_before_or_after_read_show_hint_and_bound_cleanup(self):
+        for offset, first in ((0, 0), (64, drop.CONFIRMING)):
+            with self.subTest(offset=offset), patch.object(drop, 'time') as clock:
+                clock.monotonic.side_effect = [0, 1, 14, 122]
+                proc, source, cancel = Mock(), Mock(), Mock()
+                proc.poll.return_value = None
+                proc.wait.return_value = 1
+                source.tell.return_value = offset
+                cancel.wait.return_value = False
+                meters = []
+                with self.assertRaisesRegex(drop.Unavailable, 'Taildrop folder'):
+                    drop._watch_client(proc, source, 64, 0, 64, PHONE, cancel, meters.append)
+                self.assertEqual(meters, [first, drop.CHECK_FOLDER])
+                proc.kill.assert_called_once()
+                proc.wait.assert_called_once_with(timeout=1)
+
+    def test_slow_progress_resets_deadline_even_at_same_percent(self):
+        proc, source, cancel = Mock(), Mock(), Mock()
+        proc.poll.side_effect = [None] * 8 + [0]
+        source.tell.side_effect = [1, 2, 3, 4]
+        cancel.wait.return_value = False
+        meters = []
+        with patch.object(drop, 'time') as clock:
+            clock.monotonic.side_effect = [0, 100, 200, 300, 400]
+            self.assertTrue(drop._watch_client(proc, source, 1000, 0, 1000, PHONE, cancel, meters.append))
+        self.assertEqual(meters, [0])
+        proc.kill.assert_not_called()
+
+    def test_late_success_wins_over_cancel_or_timeout(self):
+        for cancelled in (True, False):
+            proc, cancel = Mock(), Mock()
+            proc.poll.side_effect = [None, 0]
+            cancel.wait.return_value = cancelled
+            with patch.object(drop, '_STALL_SECONDS', 0):
+                self.assertTrue(drop._watch_client(proc, Mock(), 10, 0, 10, PHONE, cancel, self.fail))
+            proc.kill.assert_not_called()
+
+    def test_cancel_does_not_wait_forever_or_claim_daemon_stopped(self):
+        proc, source, cancel = Mock(), Mock(), Mock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = subprocess.TimeoutExpired('client', 1)
+        source.tell.return_value = 0
+        cancel.wait.return_value = True
+        with self.assertRaisesRegex(drop.Unavailable, 'may still be sending'):
+            drop._watch_client(proc, source, 12, 0, 12, LAPTOP, cancel, self.fail)
+        proc.kill.assert_called_once()
+        proc.wait.assert_called_once_with(timeout=1)
+
+    def test_desktop_does_not_receive_android_advice(self):
+        proc, source, cancel = Mock(), Mock(), Mock()
+        proc.poll.side_effect = [None, None, 0]
+        source.tell.return_value = 0
+        cancel.wait.return_value = False
+        meter = Mock()
+        with patch.object(drop, 'time') as clock:
+            clock.monotonic.side_effect = [0, 25]
+            self.assertTrue(drop._watch_client(proc, source, 10, 0, 10, LAPTOP, cancel, meter))
+        meter.assert_called_once_with(0)
 
 
 class NetworkTests(unittest.TestCase):
@@ -345,6 +403,43 @@ class DropUiTests(unittest.TestCase):
         self.dialog._show_devices(PC, [LAPTOP, PHONE], '')
         self.dialog.show()
         app.processEvents()
+
+    def test_failed_worker_start_restores_controls_and_files(self):
+        d = self.dialog
+        d.devices.setCurrentIndex(1)
+        files = (WORK / 'retry.txt',)
+        d._set_files(files)
+        with patch.object(threading.Thread, 'start', side_effect=RuntimeError):
+            d.send.click()
+        self.assertFalse(d.busy)
+        self.assertTrue(d.send.isEnabled())
+        self.assertEqual(d.paths, files)
+        self.assertIn('Could not start', d.status.text())
+
+    def test_old_callbacks_cannot_finish_new_send_or_overwrite_status(self):
+        d = self.dialog
+        d.devices.setCurrentIndex(1)
+        files = (WORK / 'retry.txt',)
+        d._set_files(files)
+        with patch.object(threading.Thread, 'start'):
+            d.send.click()
+            first = d.cancel
+            d._finish(first, 'Delivery unconfirmed.')
+            d.send.click()
+            second = d.cancel
+            d._percent(second, 36)
+            d._percent(second, drop.CHECK_FOLDER)
+            d._sent.emit(first, 1)
+            d._meter.emit(first, 100)
+            d._finished.emit(first, '')
+            app.processEvents()
+            self.assertIs(d.cancel, second)
+            self.assertEqual(d.done, 0)
+            self.assertEqual(d.flower_frame, 36)
+            self.assertIn('Taildrop folder', d.status.text())
+            d._finish(second, '')
+            self.assertEqual(d.paths, files)
+            self.assertIn('may still arrive', d.status.text())
 
     def test_drag_is_copy_only_and_never_sends(self):
         d = self.dialog
@@ -677,6 +772,29 @@ class QuickDropTests(unittest.TestCase):
         q.cancel.click()
         self.assertTrue(wait_for(lambda: not d.busy))
         self.send.assert_called_once()
+
+    def test_timeout_during_second_drag_requires_fresh_entry_and_shows_warning(self):
+        q, d = self.quick, self.dialog
+        self.open([PHONE])
+        pos = q.tiles[0][0].center()
+        self.dispatch(q, QDragMoveEvent, pos)
+        with patch.object(threading.Thread, 'start'):
+            self.assertTrue(self.dispatch(q, QDropEvent, pos))
+        d._percent(d.cancel, drop.CHECK_FOLDER)
+        self.assertIn('Taildrop folder', q.info)
+        self.assertTrue(q.cancel.isVisible())
+        self.assertFalse(q.grab().isNull())
+        self.assertTrue(self.dispatch(q, QDragEnterEvent))
+        late = self.discover.call_args.args[0]
+        d._finish(d.cancel, 'Delivery unconfirmed. Check the receiving device before retrying.')
+        late(PC, [PHONE], '')
+        app.processEvents()
+        self.assertFalse(q.paths or q.tiles or q.selected or d.busy)
+        self.assertIn('unconfirmed', q.info)
+        self.assertFalse(self.dispatch(q, QDropEvent, pos))
+        self.open([PHONE])
+        self.assertEqual(q.tiles[0][1], PHONE)
+        self.send.assert_not_called()
 
     def test_both_edges_on_negative_monitor_and_page_turn(self):
         q = self.quick

@@ -28,8 +28,11 @@ devices. Select a device card or use **All devices** for a longer list.
   or use **Choose files**. Check the device and files, then select **Send files**.
   Use regular files with distinct names. Folders and links are unsupported.
   The blossom opens as Taildrop reads the files. Hanami then waits for
-  confirmation. If Taildrop stalls for two minutes, check the receiving
-  device before trying again. Cancelling leaves completed transfers in place.
+  confirmation. If nothing moves for two minutes, Hanami stops waiting.
+  Tailscale may still deliver the file after a timeout or cancellation.
+  Check the receiving device before retrying or switching to LocalSend.
+  On Android, open Tailscale and select a writable folder under
+  **Permissions → Taildrop directory** if prompted or if delivery stalls.
   Dragging another file while a transfer is running shows the chooser again.
   Finish or cancel the current transfer before starting another.
 - **LocalSend.** In the main Drop window, choose **LocalSend** instead of

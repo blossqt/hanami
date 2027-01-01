@@ -2502,7 +2502,10 @@ class Controller(QObject):
 
     def _edge_drop(self, source, kind, paths, point):
         if self.quick_drop is None:
-            if not paths or self.panel.drop_blocked():
+            if not paths:
+                return False
+            if self.panel.drop_blocked():
+                feel.write('edge drop', 0, 'drag blocked by panel visibility')
                 return False
             from .ui.quickdrop import QuickDrop
             self.quick_drop = QuickDrop(self._make_drop(), self.panel.drop_blocked)
