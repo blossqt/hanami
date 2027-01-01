@@ -1803,7 +1803,9 @@ class PanelTests(_Controlled):
         self.screen = QGuiApplication.primaryScreen().geometry()
         self.point = QPoint(self.screen.center())
         self.full_screen = False
+        self.covered = False
         self._patches = [mock.patch.object(panel, 'pointer', lambda: self.point),
+                         mock.patch.object(hanami.win32, 'panel_covered', lambda *args: self.covered),
                          mock.patch.object(hanami.win32, 'fullscreen_in_front', lambda: self.full_screen),
                          mock.patch.object(hanami.win32, 'buttons_down', lambda: False),
                          mock.patch.object(self.suitetheme, 'motion_on', lambda: False),
@@ -1872,6 +1874,65 @@ class PanelTests(_Controlled):
             self.panel._look()
             self.assertEqual(self.panel._watch.interval(), self.panel_module.WATCH_MS, 'watched again once it goes')
             self.assertTrue(self.panel.tab.isVisible())
+
+    def test_fullscreen_interrupts_panel_animation_and_preview(self):
+        from unittest import mock
+        p = self.panel
+        with mock.patch.object(self.panel_module.theme, 'motion_on', return_value=True):
+            p.tab.clicked.emit()
+            self.assertTrue(p.isVisible())
+            p.preview_zone()
+            self.assertTrue(p.preview.isVisible())
+            self.full_screen = True
+            p._tab_looked = 0
+            p._look()
+            p.preview_zone()
+            self.assertFalse(any(w.isVisible() for w in (p, p.tab, p.preview)))
+            self.assertFalse(p._leaving)
+            self.assertIsNone(p._sliding)
+            self.full_screen, self.covered = False, True  # focus moves to the other monitor
+            p._look()
+            self.assertFalse(p.tab.isVisible())
+            self.covered = False
+            p._look()
+            self.assertTrue(p.tab.isVisible())
+
+    def test_fullscreen_hides_an_existing_quick_drop_and_blocks_reopening(self):
+        from unittest import mock
+        from PySide6.QtCore import QEvent
+        from hanami.ui import quickdrop
+        p, controller = self.panel, self.controller
+        args = p.tab, QEvent.DragEnter, (WORK / 'sample.png',), self.screen.center()
+        with mock.patch.object(quickdrop, 'find_devices') as discover:
+            self.assertTrue(controller._edge_drop(*args))
+            picker = controller.quick_drop
+            self.assertTrue(picker.isVisible())
+            self.covered = True
+            p._tab_looked = 0
+            p._look()
+            self.assertFalse(picker.isVisible())
+            self.assertFalse(controller._edge_drop(*args))
+            self.assertFalse(p.tab.isVisible())
+            discover.assert_called_once()
+
+    def test_fullscreen_releases_drag_state_when_mouse_up_goes_elsewhere(self):
+        p = self.panel
+        p.tab._press, p.tab._moving, p._tab_dragging = 10, True, True
+        self.full_screen = True
+        p._tab_looked = 0
+        p._look()
+        self.assertFalse(p._tab_dragging or p.tab._moving or p.tab._press)
+        self.full_screen = False
+        p._look()
+        p.tab.clicked.emit()
+        p.volume.show()
+        p._fold_to(True, animate=False)
+        self.assertTrue(p.volume.isVisible())
+        p.handle._grab, p._dragging, p.volume.held = 10, True, True
+        self.full_screen = True
+        p._tab_looked = 0
+        p._look()
+        self.assertFalse(p._dragging or p.handle._grab or p.volume.held)
 
     def test_near_the_edge_will_do(self):
         s = self.screen
@@ -3042,7 +3103,8 @@ class FullScreenTests(unittest.TestCase):
     """win32.fullscreen_in_front: a game or a full-screen video, never a maximised window (which also
     fills the screen while the Windows taskbar is hidden; the edge panel stayed shut over a browser)."""
 
-    def check(self, zoomed: bool, style: int) -> bool:
+    def check(self, zoomed: bool, style: int, *, bounds=(0, 0, 1920, 1080), work=(0, 0, 1920, 1040),
+              client=None, name='Chrome_WidgetWin_1', minimized=False) -> bool:
         from ctypes import wintypes
         win32 = hanami.win32
 
@@ -3053,7 +3115,23 @@ class FullScreenTests(unittest.TestCase):
 
             @staticmethod
             def GetClassNameW(hwnd, buffer, size):
-                buffer.value = 'Chrome_WidgetWin_1'
+                buffer.value = name
+                return 1
+
+            @staticmethod
+            def IsIconic(hwnd):
+                return minimized
+
+            @staticmethod
+            def GetClientRect(hwnd, rect):
+                if client is None:
+                    return 0
+                rect._obj.right, rect._obj.bottom = client[2] - client[0], client[3] - client[1]
+                return 1
+
+            @staticmethod
+            def ClientToScreen(hwnd, point):
+                point._obj.x, point._obj.y = client[:2]
                 return 1
 
             @staticmethod
@@ -3070,12 +3148,13 @@ class FullScreenTests(unittest.TestCase):
 
             @staticmethod
             def GetWindowRect(hwnd, rect):
-                rect._obj.left, rect._obj.top, rect._obj.right, rect._obj.bottom = 0, 0, 1920, 1080
+                rect._obj.left, rect._obj.top, rect._obj.right, rect._obj.bottom = bounds
                 return 1
 
             @staticmethod
             def GetMonitorInfoW(monitor, info):
                 info._obj.rcMonitor = wintypes.RECT(0, 0, 1920, 1080)
+                info._obj.rcWork = wintypes.RECT(*work)
                 return 1
 
         from unittest import mock
@@ -3090,6 +3169,74 @@ class FullScreenTests(unittest.TestCase):
 
     def test_window_with_a_title_bar_is_not(self):
         self.assertFalse(self.check(False, 0x14CF0000))
+
+    def test_browser_video_and_borderless_stream_keep_maximized_flag(self):
+        for name in ('Chrome_WidgetWin_1', 'MozillaWindowClass', 'SDL_app'):
+            self.assertTrue(self.check(True, 0x11000000, name=name, bounds=(1, 0, 1919, 1078)))
+        self.assertTrue(self.check(True, 0x80000000, work=(0, 0, 1920, 1080)))
+        self.assertFalse(self.check(False, 0x80000000, bounds=(0, 0, 1920, 1040)))
+
+    def test_real_client_area_and_hidden_taskbar(self):
+        screen = (0, 0, 1920, 1080)
+        self.assertTrue(self.check(True, 0x16CF0000, client=screen))
+        self.assertFalse(self.check(True, 0x16CF0000, client=(0, 32, 1920, 1080)))
+        self.assertFalse(self.check(True, 0x16CF0000, client=screen, work=screen))
+        self.assertFalse(self.check(True, 0x10040000, client=screen, work=screen))
+        self.assertFalse(self.check(True, 0x16CF0000, client=(0, 0, 1920, 1040),
+                                    bounds=(-8, -8, 1928, 1088)))
+
+    def test_shell_and_minimized_windows_are_excluded(self):
+        for name in ('WorkerW', 'Progman', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
+            self.assertFalse(self.check(False, 0x80000000, name=name))
+        self.assertFalse(self.check(False, 0x80000000, minimized=True))
+
+    def test_windowed_moonlight_stream_only(self):
+        from unittest import mock
+        w = hanami.win32
+        with mock.patch.object(w, 'kernel32') as kernel, mock.patch.object(w, 'user32') as user, \
+                mock.patch.object(w, '_class_name', return_value='SDL_app') as window_class:
+            user.GetForegroundWindow.return_value = 4
+            user.WindowFromPoint.return_value = 4
+            user.GetAncestor.return_value = 4
+            def program(handle, flags, path, length):
+                path.value = exe
+                return True
+            kernel.QueryFullProcessImageNameW.side_effect = program
+            exe = r'C:\example\Moonlight.exe'
+            self.assertTrue(w.panel_covered(0, 0, 1920, 1080))
+            window_class.return_value = 'QtWindow'
+            self.assertFalse(w.panel_covered(0, 0, 1920, 1080))
+            window_class.return_value = 'SDL_app'
+            exe = r'C:\example\unrelated.exe'
+            self.assertFalse(w.panel_covered(0, 0, 1920, 1080))
+            self.assertEqual(kernel.CloseHandle.call_count, 2)
+
+    def test_panel_monitor_video_survives_tooltip_and_other_monitor_focus(self):
+        from unittest import mock
+        from ctypes import wintypes
+        w = hanami.win32
+        bounds = (-1920, -176, 1920, 1080)
+        info = w._MonitorInfo()
+        info.rcMonitor = wintypes.RECT(-1920, -176, 0, 904)
+        info.rcWork = wintypes.RECT(-1920, -176, 0, 864)
+        with mock.patch.object(w, 'user32') as user, mock.patch.object(w, '_monitor', return_value=info):
+            user.GetForegroundWindow.return_value = 1
+            user.IsIconic.return_value = False
+            user.GetWindowLongPtrW.return_value = 0x80000000
+            user.WindowFromPoint.side_effect = [2, 33]
+            user.GetAncestor.side_effect = lambda child, flag: 3 if child == 33 else child
+            def rect(hwnd, out):
+                out._obj.left, out._obj.top = -1920, -176
+                out._obj.right, out._obj.bottom = (0, 903) if hwnd == 3 else (-1750, 0)
+                return True
+            user.GetWindowRect.side_effect = rect
+            self.assertTrue(w.panel_covered(*bounds))
+            point = user.WindowFromPoint.call_args_list[0].args[0]
+            self.assertEqual((point.x, point.y), (-960, 364))
+            user.WindowFromPoint.side_effect = [1, 1, 1]
+            self.assertFalse(w.panel_covered(*bounds), 'fullscreen window completely obscured')
+            user.WindowFromPoint.side_effect = [33, 33, 33]
+            self.assertFalse(w.panel_covered(0, 0, 1920, 1080), 'different monitor')
 
 
 

@@ -28,13 +28,14 @@ def _device(painter, center, system, color):
 class QuickDrop(QWidget):
     _found = Signal(int, object, str)
 
-    def __init__(self, window):
+    def __init__(self, window, blocked=lambda: False):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus |
                          Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle('Hanami Drop')
         self.dialog = window
+        self.blocked = blocked
         self.target = DropTarget(self, edge=self.drag)
         self._found.connect(self._devices, Qt.QueuedConnection)
         self.dialog.direct_progress.connect(self._progress)
@@ -69,7 +70,15 @@ class QuickDrop(QWidget):
         self.cancel.hide()
         self.hide()
 
+    def suppress(self):
+        if self.percent is not None and self.dialog.burst:
+            self.dialog.burst.stop()
+        self.clear()
+
     def drag(self, source, kind, paths, point):
+        if kind in (QEvent.DragEnter, QEvent.Drop) and self.blocked():
+            self.suppress()
+            return False
         if self.dialog.busy:
             return False
         if kind == QEvent.DragLeave:
@@ -126,6 +135,9 @@ class QuickDrop(QWidget):
     def _devices(self, generation, peers, error):
         if generation != self.generation or not self.paths:
             return
+        if self.blocked():
+            self.suppress()
+            return
         self.peers = [p for p in peers if p.online and p.files]
         self.info = error or 'No devices available. Check Tailscale and Taildrop on both devices.'
         self._layout()
@@ -176,6 +188,8 @@ class QuickDrop(QWidget):
             self.update()
 
     def _progress(self, percent, text, finished):
+        if not self.isVisible():
+            return  # Hiding the panel never interrupts a transfer already accepted.
         self.turn.stop()
         self.tiles = []
         self.paths = ()

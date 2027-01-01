@@ -574,6 +574,25 @@ class QuickDropTests(unittest.TestCase):
         self.assertEqual(q.percent, -1)
         self.send.assert_called_once()
 
+    def test_fullscreen_at_release_blocks_send_and_dismisses_picker(self):
+        q = self.quick
+        self.open()
+        pos = q.tiles[0][0].center()
+        self.dispatch(q, QDragMoveEvent, pos)
+        q.blocked = lambda: True
+        self.assertFalse(self.dispatch(q, QDropEvent, pos))
+        self.assertFalse(q.isVisible())
+        self.send.assert_not_called()
+
+    def test_hiding_progress_does_not_cancel_or_reopen_it(self):
+        q = self.quick
+        self.open()
+        q._progress(10, 'Sending', False)
+        q.suppress()
+        q._progress(100, 'Done', True)
+        self.assertFalse(q.isVisible())
+        self.assertFalse(q.dismiss.isActive())
+
     def test_both_edges_on_negative_monitor_and_page_turn(self):
         q = self.quick
         peers = [replace(LAPTOP, id=str(i), name='PC' + str(i)) for i in range(14)]

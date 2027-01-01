@@ -168,7 +168,9 @@ bottom showing which is in sight:
 Under every page, a sliders button that drops down the sound's volume and a slider for each
 monitor that has DDC/CI on (set over the cable, as the monitor's own buttons would), then the sound output switch and a
 button muting the microphone. Settings > Edge panel chooses its edge, its pages, the sliders, its tab, and the
-shortcuts. It keeps away from games and anything full screen.
+shortcuts. The panel, its tab and Quick Drop hide during fullscreen video,
+games and active Moonlight streams. Fullscreen video on the panel's display
+keeps the tab hidden when you switch to another monitor.
 
 **The processor's temperature** comes from **Hanami Sensors** (`sensors\`): Windows gives no
 program a processor's temperature on most PCs; it takes a driver to read. Hanami Sensors is a

@@ -289,6 +289,12 @@ class _EdgeTab(QWidget):
         if event.button() == Qt.LeftButton:
             self._press, self._moving = event.globalPosition().y(), False
 
+    def hideEvent(self, event):
+        # A fullscreen transition can consume the matching mouse release.
+        self._press, self._moving, self._hover = None, False, False
+        self.setCursor(Qt.PointingHandCursor)
+        super().hideEvent(event)
+
     def mouseMoveEvent(self, event):
         if self._press is None:
             return
@@ -356,6 +362,10 @@ class _Handle(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             self._grab = event.globalPosition().y() - self.window().y()
+
+    def hideEvent(self, event):
+        self._grab, self._hover = None, False
+        super().hideEvent(event)
 
     def mouseMoveEvent(self, event):
         if self._grab is not None:
@@ -585,6 +595,10 @@ class _Level(QWidget):
         if event.button() == Qt.LeftButton:
             self.held = True
             self._move(event.position().x())
+
+    def hideEvent(self, event):
+        self.held = self._hover = False
+        super().hideEvent(event)
 
     def mouseMoveEvent(self, event):
         if self.held:
@@ -847,6 +861,7 @@ class EdgePanel(QWidget):
     moved = Signal(float)              # dropped by its handle: where along the edge it is now (place)
     output_clicked = Signal(str)        # 'speakers' or 'headphones'
     showing = Signal()                  # about to come out: the apps and the sound, as they are now
+    suppressed = Signal()               # dismiss transient surfaces even if the tab is already hidden
 
     def __init__(self, quiet=lambda: False):
         super().__init__(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
@@ -1246,7 +1261,7 @@ class EdgePanel(QWidget):
     def preview_zone(self) -> None:
         """Show, for a moment, where resting brings it out (as the sensitivity is chosen)."""
         area = self.zone()
-        if area is None:
+        if area is None or self._hush():
             self.preview.hide()
             return
         self.preview.show_at(area, self.edge)
@@ -1262,6 +1277,7 @@ class EdgePanel(QWidget):
             self._watch.start()
         else:
             self._watch.stop()
+            self.suppressed.emit()
             self.tab.hide()
             self.preview.hide()
             if self.isVisible():
@@ -1271,7 +1287,14 @@ class EdgePanel(QWidget):
 
     def allowed(self) -> bool:
         """Whether it may come out now: not over a game or anything full screen, nor mid-drag."""
-        return not self.quiet() and not win32.buttons_down()
+        return not self._hush() and not win32.buttons_down()
+
+    def covered(self) -> bool:
+        screen = _home(self.edge)
+        return screen is not None and win32.panel_covered(*native(screen).getRect())
+
+    def drop_blocked(self) -> bool:
+        return not self.edge or self._hush()
 
     def _middle(self, screen: QRect, height: int) -> int:
         """Where along that screen's edge something of that height has its middle, at place - all
@@ -1288,8 +1311,21 @@ class EdgePanel(QWidget):
             self._resting_since = None
             self._watch.setInterval(QUIET_EVERY if quiet else WATCH_MS)
             if quiet:
+                self.suppressed.emit()
+                self.preview.hide()
+                self._dragging = self._tab_dragging = False
+                self.tab.setProperty('fileDrag', False)
+                self.setProperty('fileDrag', False)
                 self.tab.hide()
-                self.slide_away()
+                if self.isVisible():
+                    # Do not animate a closing panel over the first frames of a video.
+                    theme.stop_animation(self._sliding)
+                    self._sliding = None
+                    self._leaving = False
+                    QToolTip.hideText()
+                    self.hide()
+                    self._set_morph(None)
+                    self._fold_to(False, animate=False)
         return quiet
 
     def _show_tab(self) -> None:
@@ -1307,7 +1343,7 @@ class EdgePanel(QWidget):
 
     def _tab_clicked(self) -> None:
         home = home_screen(self.edge) if self.edge else None
-        if home is not None and not self.isVisible() and not self.quiet():
+        if home is not None and not self.isVisible() and not self._hush():
             self.slide_out(home)
 
     def _tab_dragged(self, middle: int) -> None:
@@ -1355,9 +1391,12 @@ class EdgePanel(QWidget):
         if self._hushed:                        # a game in front: only whether it has gone
             self._show_tab()
             return
-        if not self._tab_dragging and now - self._tab_looked >= TAB_EVERY:
+        if now - self._tab_looked >= TAB_EVERY:
             self._tab_looked = now
-            self._show_tab()
+            if self._tab_dragging:
+                self._hush()
+            else:
+                self._show_tab()
             if self._hushed:
                 return
         point = pointer()
@@ -1381,6 +1420,8 @@ class EdgePanel(QWidget):
             self._resting_since = None
             return
         if self._resting_since is None:
+            if self._hush():
+                return
             self._resting_since = now
             self._prepare(screen)
         elif now - self._resting_since >= self.dwell and self.allowed():

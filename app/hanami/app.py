@@ -1112,9 +1112,8 @@ class Controller(QObject):
     # ------------------------------------------------------------------ the edge panel
 
     def _panel_quiet(self) -> bool:
-        """Whether the panel, and its tab, keep away now: a game, or anything else full screen, is
-        in front."""
-        return theme.quiet_now() or win32.fullscreen_in_front()
+        """Respect fullscreen playback even when focus moves to another monitor."""
+        return theme.quiet_now() or win32.fullscreen_in_front() or self.panel.covered()
 
     def _fill_panel(self) -> None:
         """The panel's apps, its shortcuts and its sound switch."""
@@ -2502,10 +2501,11 @@ class Controller(QObject):
 
     def _edge_drop(self, source, kind, paths, point):
         if self.quick_drop is None:
-            if not paths or self._panel_quiet():
+            if not paths or self.panel.drop_blocked():
                 return False
             from .ui.quickdrop import QuickDrop
-            self.quick_drop = QuickDrop(self._make_drop())
+            self.quick_drop = QuickDrop(self._make_drop(), self.panel.drop_blocked)
+            self.panel.suppressed.connect(self.quick_drop.suppress)
         return self.quick_drop.drag(source, kind, paths, point)
 
     def _make_window(self) -> LauncherWindow:
