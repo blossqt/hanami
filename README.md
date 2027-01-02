@@ -13,8 +13,7 @@ to the Start menu.
 
 ## Hanami Drop
 
-Open **Hanami Drop** from the paper plane on Home or the edge panel's Apps
-page. You can also use the tray menu or Ctrl+K.
+Open **Hanami Drop** from the paper plane on Home, the tray menu or Ctrl+K.
 Use Tailscale for Windows on this PC and connect the destination to the same
 personal Tailscale account. Select **Refresh** to update online and offline
 devices. Select a device card or use **All devices** for a longer list.

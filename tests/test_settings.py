@@ -1875,17 +1875,11 @@ class PanelTests(_Controlled):
             self.assertEqual(self.panel._watch.interval(), self.panel_module.WATCH_MS, 'watched again once it goes')
             self.assertTrue(self.panel.tab.isVisible())
 
-    def test_panel_shortcut_opens_drop_without_dragging(self):
-        from unittest import mock
-        from hanami.ui import dropwindow
-        self.panel.tab.clicked.emit()
-        with mock.patch.object(dropwindow, 'find_devices') as discovery:
-            self.panel.drop.clicked.emit('Hanami Drop')
-            d = self.controller.drop_window
-            self.addCleanup(d.close)
-            self.assertTrue(d.isVisible())
-            self.assertFalse(self.panel.isVisible())
-            discovery.assert_called_once()
+    def test_panel_keeps_drag_targets_without_a_drop_shortcut(self):
+        self.assertFalse(hasattr(self.panel, 'drop'))
+        self.assertTrue(self.panel.acceptDrops())
+        self.assertTrue(self.panel.tab.acceptDrops())
+        self.assertEqual(self.panel.hanami.toolTip(), 'Open Hanami')
 
     def test_fullscreen_interrupts_panel_animation_and_preview(self):
         from unittest import mock

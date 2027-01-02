@@ -36,7 +36,6 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QToolTip, QVBoxLayout, Q
 
 from .. import win32
 from . import icons, theme
-from .dropstyle import send_icon
 from .pins import MOST as PINS_MOST
 from .suitebloom import Blossom
 from .suitesettings import draw_mark
@@ -854,7 +853,6 @@ class _Dots(QWidget):
 class EdgePanel(QWidget):
     open_app = Signal(str)
     open_hanami = Signal()
-    open_drop = Signal()
     open_pin = Signal(int)              # what is pinned, by its place on the page
     add_pins = Signal()                 # the plus after them: to Settings, to pin something
     mic_clicked = Signal()
@@ -899,17 +897,10 @@ class EdgePanel(QWidget):
         apps = QVBoxLayout(apps_page)
         apps.setContentsMargins(0, 0, 0, 0)
         apps.setSpacing(4)
-        tools = QHBoxLayout()
-        tools.setSpacing(4)
-        self.hanami = _AppButton('Hanami', icons.render_app_icon(PIN_ICON), False, size=PIN_ICON, width=PIN_TILE)
+        self.hanami = _AppButton('Hanami', icons.render_app_icon(ICON), False)
         self.hanami.clicked.connect(lambda _: self._chose(self.open_hanami.emit))
         self.hanami.setToolTip('Open Hanami')
-        self.drop = _AppButton('Hanami Drop', send_icon(PIN_ICON), False, size=PIN_ICON, width=PIN_TILE)
-        self.drop.setToolTip('Open Hanami Drop')
-        self.drop.clicked.connect(lambda _: self._chose(self.open_drop.emit))
-        tools.addWidget(self.hanami)
-        tools.addWidget(self.drop)
-        apps.addLayout(tools)
+        apps.addWidget(self.hanami, 0, Qt.AlignHCenter)
         self._apps = QVBoxLayout()
         self._apps.setSpacing(4)
         apps.addLayout(self._apps)

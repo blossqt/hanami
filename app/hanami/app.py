@@ -699,7 +699,6 @@ class Controller(QObject):
                                     for surface in (self.panel, self.panel.tab)]
         self.panel.open_app.connect(self.open_app)
         self.panel.open_hanami.connect(self.show_window)
-        self.panel.open_drop.connect(self.show_drop)
         self.panel.output_clicked.connect(self.choose_output)
         self.panel.mic_clicked.connect(self.toggle_mic)
         self.panel.open_pin.connect(self.open_pin)

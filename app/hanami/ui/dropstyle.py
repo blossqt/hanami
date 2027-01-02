@@ -2,26 +2,10 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QPushButton
 
 from . import suiteicons, theme
-
-
-def send_icon(size):
-    image = QPixmap(size * 2, size * 2)
-    image.setDevicePixelRatio(2)
-    image.fill(Qt.transparent)
-    p = QPainter(image)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(theme.ACCENT))
-    area = QRectF(0, 0, size, size)
-    p.drawRoundedRect(area, size * .23, size * .23)
-    plane = suiteicons.pixmap('send', theme.ROSE, round(size * 1.24))
-    p.drawPixmap(area.adjusted(size * .19, size * .19, -size * .19, -size * .19), plane, QRectF(plane.rect()))
-    p.end()
-    return image
 
 
 def text(p, bounds, value, font, color, align=Qt.AlignCenter):
