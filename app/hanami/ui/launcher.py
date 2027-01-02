@@ -883,6 +883,7 @@ class LauncherWindow(QWidget):
         library.addWidget(self.shortcuts)
         self.empty = QFrame()
         self.empty.setObjectName('emptySearch')
+        self.empty.setMinimumWidth(240)
         empty_row = QVBoxLayout(self.empty)
         empty_row.setContentsMargins(12, 16, 12, 16)
         empty_row.setSpacing(10)
@@ -1394,8 +1395,11 @@ class LauncherWindow(QWidget):
     def _style(self) -> str:
         c = theme.colors()
         dark = theme.is_dark()
+        results = theme.panel_fill()
         glass = ''
         if theme.glass_on():        # see-through, as the library's cards are (the user's wish, 2026-12-28)
+            # Text and translucent buttons can sit over the brightest petals or darkest branch.
+            results.setAlpha(max(190, results.alpha()))
             # in light mode a little thicker, as dark words there may lie on the flower's dark branch
             tile = theme.css(theme.panel_fill()) if dark else 'rgba(255,255,255,112)'
             hover = 'rgba(255,205,220,46)' if dark else 'rgba(255,228,237,140)'
@@ -1420,7 +1424,7 @@ class LauncherWindow(QWidget):
             QToolButton#settingsButton:pressed {{ background: {theme.ACCENT}; }}
             QPushButton#pageArrow {{ padding: 0px; }}
             QLabel#pageCount {{ background: transparent; }}
-            QFrame#emptySearch, QListWidget#shortcuts {{ background: {c.tile.name()}; border-radius: 12px;
+            QFrame#emptySearch, QListWidget#shortcuts {{ background: {theme.css(results)}; border-radius: 12px;
                                                       border: 1px solid {theme.css(c.border)}; padding: 4px; }}
             QListWidget#shortcuts::item {{ padding-left: 10px; border-radius: 8px; color: {c.text.name()}; }}
             QListWidget#shortcuts::item:hover {{ background: {hover}; }}
