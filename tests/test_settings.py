@@ -307,6 +307,11 @@ class _Controlled(unittest.TestCase):
 
     def tearDown(self):
         import winreg
+        # Each test starts a controller in the same Qt event loop. Retire its
+        # panel and polling timers before the next test installs its stand-ins.
+        self.controller.panel.set_edge('')
+        for timer in self.controller.findChildren(QTimer):
+            timer.stop()
         self.settle_sound()
         self.controller.hotkeys.clear()
         self.controller._server.close()
@@ -2287,18 +2292,22 @@ class PanelTests(_Controlled):
                              not window.sensors_remove.isHidden())
             window.show_sensors(sensors.State('', '1.0.0', True, True))
             self.assertEqual(shown(), ('Not installed.', 'Install', True, True, False))
+            self.assertFalse(window.sensors_permission.isHidden())
             window.sensors_install.click()
             self.assertEqual(asked, ['--install'])
             window.show_sensors(sensors.State('', '1.0.0', True, True), 'Installing…')
             self.assertFalse(window.sensors_install.isEnabled(), 'not twice at once')
             window.show_sensors(sensors.State('1.0.0', '1.0.0', True, True))
             self.assertEqual(shown(), ('Installed.', 'Install', False, True, True))
+            self.assertTrue(window.sensors_permission.isHidden())
             window.sensors_remove.click()
             self.assertEqual(asked[-1], '--uninstall')
             window.show_sensors(sensors.State('1.0.0', '1.1.0', True, True))
             self.assertEqual(shown()[1:], ('Update', True, True, True), 'a newer one in this Hanami: Update')
+            self.assertFalse(window.sensors_permission.isHidden())
             window.show_sensors(sensors.State('', '1.0.0', False, True))
             self.assertIn('PawnIO', window.sensors_status.text())
+            self.assertTrue(window.sensors_permission.isHidden())
             self.assertFalse(window.sensors_install.isEnabled(), 'nothing to read through without PawnIO')
             window.show_sensors(sensors.State('', '1.0.0', True, False))
             self.assertIn('.NET 10', window.sensors_status.text())
@@ -2430,7 +2439,7 @@ class PanelTests(_Controlled):
             window.show_monitors(['TYPEC', 'DELL G2524H'])
             self.assertEqual(window.monitors_found.text(), 'Found: TYPEC, DELL G2524H.')
             window.show_monitors([])
-            self.assertEqual(window.monitors_found.text(), 'No monitor has DDC/CI turned on.')
+            self.assertEqual(window.monitors_found.text(), 'No compatible monitor found. Enable DDC/CI in the monitor menu.')
             window.brightness_switch.setChecked(False)
             self.assertFalse(self.controller.settings.panel_brightness)
             self.assertTrue(window.monitors_found.isHidden())

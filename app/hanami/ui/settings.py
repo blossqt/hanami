@@ -24,12 +24,7 @@ from .suitesettings import glyph_font  # noqa: F401 - the icon font, read once i
 
 SOURCE = 'https://github.com/blossqt/hanami'
 
-UPDATE_CHOICES = {'install': 'Install', 'tell': 'Notify', 'off': 'Off'}
-UPDATE_LINES = {
-    'install': 'Apps update automatically when closed.',
-    'tell': 'Hanami notifies you when updates are available.',
-    'off': 'Updates are checked only on request. Hanami does not update itself.',
-}
+UPDATE_CHOICES = {'install': 'Install on close', 'tell': 'Notify', 'off': 'Off'}
 
 
 _label, _section, _switch, _indent, _Nav = (suitesettings.label, suitesettings.section, suitesettings.switch,
@@ -171,11 +166,9 @@ class SettingsWindow(QWidget):
     def _general(self, start_with: list[str], starts_with_windows: bool) -> QWidget:
         page, layout = self._page('General', '')
         frame, box = _section('Starting up')
-        holder, self.startup = _switch('Start Hanami when I sign in to Windows',
-                                       'Hanami starts in the tray.',
-                                       starts_with_windows)
+        holder, self.startup = _switch('Start Hanami at sign-in', '', starts_with_windows)
         box.addWidget(holder)
-        group, choices = suitesettings.group('Start with Hanami in the background')
+        group, choices = suitesettings.group('Start with Hanami')
         box.addWidget(group)
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
@@ -203,9 +196,8 @@ class SettingsWindow(QWidget):
         from .panel import BUTTONS, PAGES, SENSITIVITY, SENSITIVITY_LIMITS, TAB_LIMITS, TAB_LOOK     # (the panel's sound switch is drawn from here)
         page, layout = self._page('Edge panel', '')
         frame, box = _section('')
-        holder, self.panel_on = _switch('Slide out a panel at the edge of the screen',
-                                        'It stays closed over games and full-screen windows.',
-                                        bool(panel_edge))
+        holder, self.panel_on = _switch('Show edge panel', '', bool(panel_edge))
+        self.panel_on.setAccessibleDescription('Hidden in full screen.')
         self.panel_on.toggled.connect(self._panel_edited)
         box.addWidget(holder)
         row = QHBoxLayout()
@@ -232,6 +224,7 @@ class SettingsWindow(QWidget):
         self.sensitivity_slider.setValue(value)
         self.sensitivity_slider.setCursor(Qt.PointingHandCursor)
         self.sensitivity_slider.setAccessibleName('Edge sensitivity')
+        self.sensitivity_slider.setAccessibleDescription('Higher values widen the activation area and reduce the delay.')
         self.sensitivity_shown = _label(f'{value}%', role='dim')
         self.sensitivity_shown.setMinimumWidth(48)
         self.sensitivity_slider.valueChanged.connect(self._sensitivity_edited)
@@ -241,10 +234,6 @@ class SettingsWindow(QWidget):
         row.addWidget(self.sensitivity_slider, 1)
         row.addWidget(self.sensitivity_shown)
         box.addLayout(row)
-        self.sensitivity_note = _label('Higher opens it from further in, along more of the edge, and sooner. '
-                                       'A box shows where while you choose.', suitesettings.SMALL, role='dim',
-                                       wrap=True)
-        box.addWidget(self.sensitivity_note)
         layout.addWidget(frame)
         frame, box = _section('Pages')
         chosen = panel_pages if panel_pages else list(PAGES)
@@ -262,19 +251,14 @@ class SettingsWindow(QWidget):
         frame, box = _section('Buttons')
         shown = list(BUTTONS) if panel_buttons is None else panel_buttons
         self.button_switches: dict[str, QCheckBox] = {}
-        for name, title, about in (
-                ('levels', 'Volume and brightness', ''),
-                ('output', 'Sound output', 'Switches between the speakers and headphones chosen under Sound.'),
-                ('mic', 'Microphone', '')):
-            holder, check = _switch(title, about, name in shown)
+        for name, title in (('levels', 'Volume and brightness'), ('output', 'Sound output'), ('mic', 'Microphone')):
+            holder, check = _switch(title, '', name in shown)
             check.toggled.connect(self._buttons_edited)
             box.addWidget(holder)
             self.button_switches[name] = check
         layout.addWidget(frame)
         frame, box = _section('Brightness')
-        holder, self.brightness_switch = _switch('Monitor brightness', 'Requires DDC/CI, turned on in each '
-                                                 'monitor’s own menu.',
-                                                 brightness_on)
+        holder, self.brightness_switch = _switch('Monitor brightness', '', brightness_on)
         self.brightness_switch.toggled.connect(self.brightness_changed)
         box.addWidget(holder)
         self.monitors_found = _label('Looking for monitors…', suitesettings.SMALL, role='dim', wrap=True)
@@ -284,9 +268,9 @@ class SettingsWindow(QWidget):
         box.addWidget(self.monitors_found)
         layout.addWidget(frame)
         frame, box = _section('CPU temperature')
-        box.addWidget(_label('Requires the Hanami Sensors service. Installing it requires administrator '
-                             'permission.', suitesettings.SMALL, role='dim',
-                             wrap=True))
+        self.sensors_permission = _label('Installing Hanami Sensors requires administrator permission.',
+                                         suitesettings.SMALL, role='dim', wrap=True)
+        box.addWidget(self.sensors_permission)
         row = QHBoxLayout()
         row.setSpacing(8)
         self.sensors_status = _label('', wrap=True)
@@ -365,8 +349,8 @@ class SettingsWindow(QWidget):
         return page
 
     def _appearance(self) -> QWidget:
-        page, layout = self._page('Appearance', 'Applies to every app in the suite.')
-        frame, box = _section('Light or dark')
+        page, layout = self._page('Appearance', '')
+        frame, box = _section('Suite theme')
         row = QHBoxLayout()
         row.setSpacing(8)
         self.modes = QButtonGroup(self)
@@ -751,7 +735,7 @@ class SettingsWindow(QWidget):
         frame, box = _section('')
         # One choice where there were three switches: telling or installing needs looking, and
         # an app that installs by itself needs no telling.
-        group, choices = suitesettings.group('When an app has an update')
+        group, choices = suitesettings.group('App updates')
         box.addWidget(group)
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -769,9 +753,8 @@ class SettingsWindow(QWidget):
         row.addWidget(suitesettings.Segmented(list(self.update_buttons.values())))
         row.addStretch(1)
         choices.addLayout(row)
-        self.update_line = _label('', suitesettings.SMALL, role='dim', wrap=True)
-        choices.addWidget(self.update_line)
-        holder, self.hanami_auto = _switch('Update Hanami automatically', 'Hanami restarts to update.', hanami)
+        self.update_buttons['off'].setAccessibleDescription('Manual checks only, including Hanami.')
+        holder, self.hanami_auto = _switch('Update and restart Hanami automatically', '', hanami)
         self.hanami_auto.toggled.connect(self.hanami_updates_changed)
         box.addWidget(holder)
         self._show_update_choice(chosen)
@@ -839,9 +822,8 @@ class SettingsWindow(QWidget):
         logo.setPixmap(icons.render_app_icon(64))
         row.addWidget(logo, 0, Qt.AlignTop)
         words = QVBoxLayout()
-        words.setSpacing(16)                        # title, text and buttons evenly apart, as on the cards
+        words.setSpacing(16)
         words.addWidget(suitesettings.heading(f'Hanami {__version__}', 17))
-        words.addWidget(_label('Hanami opens, installs and updates the suite’s apps.', suitesettings.SMALL, role='dim', wrap=True))
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         notes = QPushButton('Release notes')
@@ -891,6 +873,7 @@ class SettingsWindow(QWidget):
         install.setVisible(not state.installed or state.outdated)
         remove.setVisible(bool(state.installed))
         ready = bool(state.bundled) and state.pawnio and state.dotnet
+        self.sensors_permission.setVisible(ready and not busy and (not state.installed or state.outdated))
         if busy:
             text = busy
         elif not state.bundled:
@@ -918,7 +901,7 @@ class SettingsWindow(QWidget):
         elif names:
             text = 'Found: ' + ', '.join(names) + '.'
         else:
-            text = 'No monitor has DDC/CI turned on.'
+            text = 'No compatible monitor found. Enable DDC/CI in the monitor menu.'
         self.monitors_found.setText(text)
 
     def _panel_apps(self, hidden) -> QWidget:
@@ -1064,8 +1047,6 @@ class SettingsWindow(QWidget):
         self.updates_changed.emit(choice != 'off', choice != 'off', choice == 'install')
 
     def _show_update_choice(self, choice: str) -> None:
-        self.update_line.setText(UPDATE_LINES[choice])
-        self.update_line.setVisible(bool(UPDATE_LINES[choice]))
         self.hanami_auto.setEnabled(choice != 'off')        # it finds its own updates the same way
 
     def show_hanami_update(self, version: str, updating: bool) -> None:

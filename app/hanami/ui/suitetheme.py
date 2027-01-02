@@ -1664,7 +1664,7 @@ def paint_glass(painter, rect, radius: float = GLASS_RADIUS, fill: QColor | None
 
 def primary_ink() -> str:
     """Foreground for icons and labels on the primary button fill."""
-    return '#701836' if is_dark() else '#ffffff'
+    return '#701836'
 
 
 def card_style() -> str:
@@ -1678,9 +1678,9 @@ def card_style() -> str:
     hover = '#55434f' if dark else '#f9dfe8'
     down = '#64364d' if dark else '#f6c9d8'
     keyed = keyed_face()
-    action, label = (ACCENT if dark else ROSE), primary_ink()
-    action_hover = '#ffe5eb' if dark else '#aa194d'
-    action_down = '#f7b1c6' if dark else '#901341'
+    action, label = ACCENT, primary_ink()
+    action_hover = '#ffe5eb'
+    action_down = '#f7b1c6'
     controls = f"""
         QLineEdit {{
             color: {text}; placeholder-text-color: {dim}; background: {chip}; border: 1px solid {border};

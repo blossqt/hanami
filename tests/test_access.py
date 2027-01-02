@@ -105,6 +105,32 @@ class LauncherContrastTests(unittest.TestCase):
                         window.deleteLater()
                         settle()
 
+    def test_primary_button_fill_ink_and_corners(self):
+        for dark in (True, False):
+            for glass in (True, False):
+                with self.subTest(dark=dark, glass=glass), patch.object(
+                        suitetheme, '_glass', glass), patch.object(suitetheme, '_system_dark', return_value=dark):
+                    window = SettingsWindow([], True, (True, True, True), embedded=True)
+                    try:
+                        window.resize(755, 540)
+                        window.show_hanami_update('9.9.9', False)
+                        window.show()
+                        window.open_page('Updates')
+                        settle()
+                        button = window.update_now
+                        image = QImage(button.size(), QImage.Format_ARGB32_Premultiplied)
+                        image.fill(Qt.transparent)
+                        button.render(image, QPoint(), renderFlags=QWidget.RenderFlag.DrawChildren)
+                        self.assertEqual(image.pixelColor(8, image.height() // 2).name(), '#ffd1dc')
+                        self.assertEqual(button.palette().buttonText().color().name(), '#701836')
+                        for x in (0, image.width() - 1):
+                            for y in (0, image.height() - 1):
+                                self.assertEqual(image.pixelColor(x, y).alpha(), 0)
+                    finally:
+                        window.close()
+                        window.deleteLater()
+                        settle()
+
 
 class AccessTests(unittest.TestCase):
     def setUp(self):
