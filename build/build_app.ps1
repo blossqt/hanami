@@ -27,6 +27,10 @@ Write-Host '>> import check'
 & $Py -c "import sys; sys.path.insert(0, r'$Root\app'); import hanami.app"
 if ($LASTEXITCODE -ne 0) { Fail 'Hanami does not import - fix the error above' }
 
+Write-Host '>> launcher contrast (light and dark, solid and glass)'
+& $Py (Join-Path $Root 'tests\test_access.py') LauncherContrastTests
+if ($LASTEXITCODE -ne 0) { Fail 'launcher contrast check failed - see above' }
+
 Write-Host '>> icon'
 & $Py (Join-Path $PSScriptRoot 'make_icon.py')
 if ($LASTEXITCODE -ne 0) { Fail 'icon generation failed' }

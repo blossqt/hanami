@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as Bag
+from unittest.mock import patch
 
 WORK = Path(tempfile.mkdtemp(prefix='hanami-access-'))
 os.environ.update(QT_QPA_PLATFORM='offscreen', HANAMI_SETTINGS=str(WORK / 'hanami.ini'),
@@ -15,15 +16,15 @@ os.environ.update(QT_QPA_PLATFORM='offscreen', HANAMI_SETTINGS=str(WORK / 'hanam
 APP = Path(__file__).resolve().parents[1] / 'app'
 sys.path.insert(0, str(APP))
 
-from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QAccessible  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtGui import QAccessible, QImage  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QScrollArea, QToolButton, QWidget  # noqa: E402
 
 qt = QApplication.instance() or QApplication([])
 
 from hanami import releases  # noqa: E402
-from hanami.ui import theme  # noqa: E402
+from hanami.ui import suitetheme, theme  # noqa: E402
 from hanami.ui.launcher import CardState, LauncherWindow  # noqa: E402
 from hanami.ui.management import AppManager  # noqa: E402
 from hanami.ui.pins import Pin  # noqa: E402
@@ -52,6 +53,83 @@ def unnamed(window):
                 and widget.objectName().startswith(('settings', 'more')):
             out.append(f'no tooltip: {widget.accessibleName()}')
     return out
+
+
+class LauncherContrastTests(unittest.TestCase):
+    """Exercise the actual Qt stylesheet, including glass normally disabled offscreen."""
+
+    def check_text(self, panel, rect, dark, label):
+        # Composite over the opposite desktop colour. Sample inside the control,
+        # excluding borders and icons, and require more than a few bright specks.
+        image = QImage(panel.size(), QImage.Format_RGB32)
+        image.fill(Qt.white if dark else Qt.black)
+        panel.render(image, QPoint())
+        background = suitetheme._relative(image.pixelColor(rect.left(), rect.center().y()))
+        readable = 0
+        for y in range(rect.top(), rect.bottom() + 1):
+            for x in range(rect.left(), rect.right() + 1):
+                ink = suitetheme._relative(image.pixelColor(x, y))
+                if suitetheme._contrast(ink, background) >= suitetheme.WORDS_READ:
+                    readable += 1
+                    if readable >= 10:
+                        return
+        self.fail(f'{label} has too few readable pixels against its rendered background')
+
+    def test_library_contrast(self):
+        for dark in (True, False):
+            for glass in (True, False):
+                with patch.object(suitetheme, '_glass', glass), patch.object(
+                        suitetheme, '_system_dark', return_value=dark):
+                    window = LauncherWindow()
+                    try:
+                        window.resize(916, 500)
+                        window.show()
+                        window.library('Updates')
+                        settle()
+                        self.assertTrue(window.empty.isVisible())
+                        for child in (window.no_results, window.widen):
+                            with self.subTest(dark=dark, glass=glass, label=child.text()):
+                                self.check_text(window.empty, child.geometry().adjusted(4, 5, -4, -5),
+                                                dark, child.text())
+                        window.library('All')
+                        window.search.setText('down')
+                        settle()
+                        rows = window.shortcuts
+                        self.assertTrue(rows.isVisible())
+                        self.assertEqual(rows.currentRow(), -1)
+                        row = rows.visualItemRect(rows.item(0)).translated(rows.viewport().pos())
+                        with self.subTest(dark=dark, glass=glass, label='Search shortcut'):
+                            self.check_text(rows, row.adjusted(32, 4, -8, -4), dark, 'Search shortcut')
+                    finally:
+                        window.close()
+                        window.deleteLater()
+                        settle()
+
+    def test_primary_button_fill_ink_and_corners(self):
+        for dark in (True, False):
+            for glass in (True, False):
+                with self.subTest(dark=dark, glass=glass), patch.object(
+                        suitetheme, '_glass', glass), patch.object(suitetheme, '_system_dark', return_value=dark):
+                    window = SettingsWindow([], True, (True, True, True), embedded=True)
+                    try:
+                        window.resize(755, 540)
+                        window.show_hanami_update('9.9.9', False)
+                        window.show()
+                        window.open_page('Updates')
+                        settle()
+                        button = window.update_now
+                        image = QImage(button.size(), QImage.Format_ARGB32_Premultiplied)
+                        image.fill(Qt.transparent)
+                        button.render(image, QPoint(), renderFlags=QWidget.RenderFlag.DrawChildren)
+                        self.assertEqual(image.pixelColor(8, image.height() // 2).name(), '#ffd1dc')
+                        self.assertEqual(button.palette().buttonText().color().name(), '#701836')
+                        for x in (0, image.width() - 1):
+                            for y in (0, image.height() - 1):
+                                self.assertEqual(image.pixelColor(x, y).alpha(), 0)
+                    finally:
+                        window.close()
+                        window.deleteLater()
+                        settle()
 
 
 class AccessTests(unittest.TestCase):
